@@ -78,8 +78,7 @@ está reproducido, no inferido por lectura.
 
 Pendiente de decisión del titular, no corregido aquí: la autorización cubre
 alcance y caducidad pero no el contenido de cada paso; el ledger no está
-encadenado criptográficamente; `RECOVER` no recrea archivos borrados; el
-límite de 2 MB por archivo.
+encadenado criptográficamente; el límite de 2 MB por archivo.
 
 Decidido por el titular el 2026-11-28: licencia **MIT** (`LICENSE`, incluida en
 el paquete distribuido) y candidato `2.5.0-rc.2`, que sustituye a `rc.1`.
@@ -93,3 +92,4 @@ test de regresión:
 |---|---|---|
 | `--project` sólo miraba la raíz del repo | Recorrido acotado de workspaces anidados (hasta 4 niveles), sin bajar en dependencias ni carpetas de build; tope de 500 entradas declarado en `truncated` | `test_inventory_reports_nested_workspace_manifests` |
 | macOS declarado como host soportado sin haberse ejecutado | Job de CI en matriz `ubuntu-latest` + `macos-latest` | CI real: 61/61 en `macos-26-arm64` |
+| `RECOVER` no recreaba un objetivo borrado pese a haber respaldo válido | Lo recrea sólo con respaldo válido y modo registrado en el ledger; nunca se adivinan metadatos y un `WRITE` sigue sin crear archivos | `test_recover_recreates_a_deleted_target`, `test_recover_of_deleted_target_never_guesses_metadata` |

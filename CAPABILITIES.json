@@ -135,8 +135,8 @@
     },
     {
       "id": "RECOVER_DELETED_TARGET",
-      "status": "NOT_IMPLEMENTED",
-      "claim": "RECOVER no recrea un objetivo borrado aunque exista el respaldo valido",
+      "status": "TESTED_SCOPE",
+      "claim": "RECOVER recrea un objetivo borrado si el respaldo es valido y el ledger conoce su modo; un WRITE nunca crea archivos",
       "evidence": [
         "references/gobernanza-v2.5.md"
       ]

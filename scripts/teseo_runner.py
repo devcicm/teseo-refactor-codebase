@@ -306,7 +306,12 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                     and previous[0]['target'] == target):
                 return {'status': 'ALREADY_APPLIED', 'stepId': step}
             raise Blocked('DUPLICATE_STEP_DIFFERENT_INTENT')
-        fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
+        try:
+            fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
+        except FileNotFoundError as exc:
+            # Only reachable when the target and its directory are both gone.
+            raise Blocked('TARGET_DIRECTORY_MISSING') from exc
+        recreating = False
         try:
             before, mode, uid, gid = read_regular(fd, name)
             expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
@@ -320,7 +325,10 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                 if warnings:
                     result['warnings'] = warnings
                 return result
-            if expected != actual:
+            # A deleted target is still a recovery case: this step replaced a file
+            # that existed. Its metadata comes from the ledger and is never guessed.
+            recreating = recover and before is None
+            if not recreating and expected != actual:
                 raise Blocked('SOURCE_CONTENT_DRIFT')
             if recover:
                 if not BACKUP_NAME.fullmatch(str(old['backupName'])):
@@ -333,6 +341,8 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                     raise Blocked('CORRUPT_BACKUP')
                 mode = old.get('mode')
                 owner = (old.get('uid'), old.get('gid')) if 'uid' in old else None
+                if recreating and mode is None:
+                    raise Blocked('RECOVERY_MODE_UNKNOWN')
             else:
                 if not content_path:
                     raise Blocked('CONTENT_REQUIRED')
@@ -384,6 +394,8 @@ def run(contract_path, intent_path, content_path=None, recover=False):
         append_ledger(state, row)
         result = {'status': 'RECOVERED' if recover else 'APPLIED', 'stepId': step,
                   'target': target, 'sha256': sha(data)}
+        if recreating:
+            result['recreated'] = True
         if warnings:
             result['warnings'] = warnings
         return result

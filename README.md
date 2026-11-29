@@ -83,7 +83,7 @@ Para un cambio autorizado de fuentes, primero ejecutar tests y luego `python cre
 
 ## Frontera de confianza / limitaciones
 
-Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad, no el contenido de cada paso. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images de archivos existentes (bytes, modo y dueño, no xattrs/ACL); no revierte transacciones externas ni recrea archivos borrados. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos.
+Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad, no el contenido de cada paso. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images (bytes, modo y dueño, no xattrs/ACL), también de un archivo borrado si el respaldo es válido; no revierte transacciones externas. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos.
 
 Especificación y ejemplo de contrato: [`references/gobernanza-v2.5.md`](references/gobernanza-v2.5.md).
 

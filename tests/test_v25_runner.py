@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -263,6 +264,39 @@ class RunnerTest(unittest.TestCase):
         finally:
             holder.kill()
             holder.wait()
+
+    def test_recover_recreates_a_deleted_target(self):
+        # The step replaced a file that existed; if it is deleted afterwards, the
+        # valid backup still restores it, bytes and mode alike.
+        self.make_intent('src/run.sh', before=SH_OLD, after=SH_NEW)
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        (self.ref / 'src' / 'run.sh').unlink()
+        self.assertFalse((self.ref / 'src' / 'run.sh').exists())
+        result = self.write(recover=True)
+        self.assertEqual((result['status'], result.get('recreated')), ('RECOVERED', True))
+        self.assertEqual((self.ref / 'src' / 'run.sh').read_bytes(), SH_OLD)
+        self.assertEqual(mode_of(self.ref / 'src' / 'run.sh'), 0o755)
+        self.assertEqual(git(self.ref, 'diff', '--summary'), '')
+
+    def test_recover_of_deleted_target_never_guesses_metadata(self):
+        # A ledger row written before modes were recorded cannot restore a file
+        # that is gone: nothing is created and the reason says why.
+        (self.state / ('before-' + 'a' * 32)).write_bytes(b'before')
+        runner.append_ledger(self.state, {'runId': 'RUN-TEST', 'stepId': 'S1',
+                                          'op': 'PREPARED', 'target': 'src/one.txt',
+                                          'expectedBefore': runner.sha(b'before'),
+                                          'expectedAfter': runner.sha(b'after'),
+                                          'backupName': 'before-' + 'a' * 32})
+        (self.ref / 'src' / 'one.txt').unlink()
+        with self.assertRaisesRegex(Blocked, 'RECOVERY_MODE_UNKNOWN'):
+            self.write(recover=True)
+        self.assertFalse((self.ref / 'src' / 'one.txt').exists())
+
+    def test_target_directory_missing_is_blocked(self):
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        shutil.rmtree(self.ref / 'src')  # the target and its directory are both gone
+        with self.assertRaisesRegex(Blocked, 'TARGET_DIRECTORY_MISSING'):
+            self.write(recover=True)
 
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):

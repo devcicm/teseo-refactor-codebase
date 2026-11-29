@@ -163,8 +163,10 @@ exclusivo debe protegerlo y resolver multiagente / CAS entre procesos y hosts.
    funciona con comprobaciones de ruta y lo declara. Nunca degradar las
    garantías silenciosamente. El guard no inspecciona submódulos ni recursa en
    ellos (aplicaría su propia configuración) y rechaza objetivos dentro de uno.
-7. `RECOVER` no recrea un objetivo borrado, aunque el respaldo sea válido:
-   responde `SOURCE_CONTENT_DRIFT`.
+7. `RECOVER` recrea un objetivo borrado sólo si el respaldo es válido y el
+   ledger registró su modo. Una fila anterior a ese registro responde
+   `RECOVERY_MODE_UNKNOWN` y no crea nada; si también falta el directorio,
+   `TARGET_DIRECTORY_MISSING`. Un `WRITE` nunca crea archivos.
 8. Se conservan bytes, modo y dueño; **no** xattrs, ACLs, enlaces duros ni
    flags especiales del archivo.
 9. Límite de contenido: 2 MB por archivo, para el objetivo y la carga útil.
