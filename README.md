@@ -14,6 +14,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
 - Varios agentes en worktrees paralelos: orden de integración derivado del núcleo y del acoplamiento, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
+- Aserciones del código: inventario por lenguaje, qué flag puede apagarlas en ejecución, y qué se puede tocar de ellas en un refactor puro.
 
 ## Contrato verificable de versión y propósito
 

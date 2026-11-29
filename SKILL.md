@@ -282,6 +282,10 @@ Primero comprender, luego congelar:
 - Captura outputs por canal aplicable: protocolo/API/CLI/UI/eventos/archivos/
   estado durable/integraciones, según lo que el sistema realmente exponga.
 - Identifica nondeterminismo y define comparadores explícitos; ver paridad.md.
+- Aserciones del código: clasifícalas en contrato, invariante y test. Las de
+  contrato se congelan como error observable; las de invariante no se quitan ni
+  se refuerzan en un refactor puro. Si el lenguaje permite apagarlas,
+  `ASSERTION_LIVENESS` entra en E(P). Ver `references/aserciones.md`.
 - Registra Q(P): recursos internos relevantes detectados.
 Éxito: C(P) idéntico + Q no peor + E activo sin drift no autorizado.
 

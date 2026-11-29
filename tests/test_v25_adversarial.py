@@ -120,6 +120,24 @@ class Adversarial(unittest.TestCase):
             code, probe, _ = cli('environment_probe.py', str(root))
             self.assertEqual([a['path'] for a in probe['candidate_artifacts']], ['package.json'])
             self.assertEqual(cli('environment_probe.py', '--self-test')[0], 0)
+    def test_discovery_counts_assertions_and_says_what_can_switch_them_off(self):
+        # Two identical trees behave differently when the flags that disable
+        # assertions change: the inventory has to say which flag applies.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'app.py').write_text('def f(x):\n    assert x\n    assert x > 0, "x"\n    return x\n')
+            (root / 'lib.c').write_text('#include <assert.h>\nvoid g(int n) { assert(n > 0); }\n')
+            (root / 'Mod.java').write_text('class Mod { void m(int n) { assert n > 0; } }\n')
+            (root / 'notes.md').write_text('assert this is prose, not a program\n')  # not source: not counted
+            code, out, _ = cli('discover.py', str(root))
+            self.assertEqual(code, 0)
+            self.assertEqual(out['assertions']['total'], 4)
+            by = out['assertions']['by_language']
+            self.assertEqual((by['Python']['assertions'], by['Python']['files']), (2, 1))
+            self.assertIn('PYTHONOPTIMIZE', by['Python']['liveness'])
+            self.assertEqual(by['C']['assertions'], 1)
+            self.assertIn('NDEBUG', by['C']['liveness'])
+            self.assertIn('-ea', by['Java']['liveness'])
     @unittest.skipUnless(POSIX_GIT, 'needs /usr/bin/git')
     def test_git_fsmonitor_does_not_execute(self):
         with tempfile.TemporaryDirectory() as t:

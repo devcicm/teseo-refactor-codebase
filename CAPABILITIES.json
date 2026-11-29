@@ -28,6 +28,16 @@
       ]
     },
     {
+      "id": "ASSERTION_INVENTORY",
+      "status": "TESTED_SCOPE",
+      "claim": "discover.py cuenta construcciones de asercion por lenguaje y declara que flag puede apagarlas en ejecucion. Inventario textual (incluye comentarios y cadenas): candidato, no hallazgo",
+      "evidence": [
+        "scripts/discover.py",
+        "references/aserciones.md",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
       "id": "ENVIRONMENT_INVENTORY",
       "status": "IMPLEMENTED_LIMITED",
       "claim": "Inventario pasivo de artefactos observables; no verifica runtimes ejecutandolos",

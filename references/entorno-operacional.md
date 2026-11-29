@@ -34,6 +34,7 @@ No es una checklist obligatoria; es un vocabulario para clasificar lo encontrado
 | EXTERNAL_SERVICE | API, broker, cache, auth, SaaS | un flujo cruza esa frontera |
 | DEVICE_INTEGRATION | dispositivo, driver, SDK | un flujo depende de hardware/periférico |
 | GENERATED_ARTIFACT | bundles, código generado, assets | se consume como parte del sistema |
+| ASSERTION_LIVENESS | flags que encienden o apagan aserciones (`-O`, `NDEBUG`, `-ea`) | el código tiene aserciones y el lenguaje permite desactivarlas; ver `aserciones.md` |
 | OTHER | cualquier precondición demostrada | no cabe arriba pero tiene efecto causal |
 
 ## Research Gate
