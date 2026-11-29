@@ -19,19 +19,21 @@ Entornos de la revisión del 2026-11-28:
 | Entorno | Python | git | Resultado |
 |---|---|---|---|
 | CI GitHub, PR #1, commit `b56de23` (antes de esta revisión) | 3.12.15 | ubuntu-latest | 36/36 PASS |
-| CI GitHub, commit `1d7b1cb` (67 tests) | 3.12.16 / 3.12.10 | 2.56.1 | ubuntu-26.04 67/67 · macos-26-arm64 67/67 · windows-2025 67: 27 PASS + 40 omitidos con motivo |
-| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **74/74 PASS** |
-| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 74: 25 PASS + 49 omitidos con motivo |
+| CI GitHub, commit `4530418` (74 tests) | 3.12.16 / 3.12.10 | 2.56.1 | ubuntu-26.04 74/74 · macos-26-arm64 74/74 · windows-2025 74: 27 PASS + 47 omitidos con motivo |
+| Contenedor `python:3.12-slim-trixie` | 3.12 | 2.47.3 | **85/85 PASS**, incluida la simulación real de conflictos |
+| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **85/85 PASS** (1 omitido: la simulación necesita git ≥ 2.40) |
+| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 85: 26 PASS + 59 omitidos con motivo |
 
 Antes de esta revisión la misma suite en Windows daba 16 errores. El commit que
-lleva este informe añade los últimos 7 tests (74 en total); su resultado de CI
+lleva este informe añade los últimos 11 tests (85 en total); su resultado de CI
 consta en el propio PR.
 
 | Grupo | Tests | Alcance |
 |---|---|---|
-| Git guard | 17 | preflight, ramas, HEAD, symlink, alcance, protocolos; filtros `clean` del repo nunca ejecutados; filtro roto no tumba `status`; submódulo; timeout → `BLOCKED` |
-| Runner | 28 | escritura atómica conservando modo/dueño, idempotencia, recuperación (también de un objetivo borrado), paso cerrado, contratos malformados → `BLOCKED`, ledger truncado y encadenado, timeout de lock, límite por contrato, aprobación por paso |
-| Adversarial transversal | 13 | PATH falso, `runtime_probe` pasivo, discovery en el host actual, fsmonitor, matcher, comparadores estrictos, JSON no estándar |
+| Git guard | 18 | preflight, ramas, HEAD, symlink, alcance, protocolos; filtros `clean` del repo nunca ejecutados; filtro roto no tumba `status`; submódulo; timeout → `BLOCKED`; pintar un parche no ejecuta drivers del repo |
+| Runner | 32 | escritura atómica conservando modo/dueño, idempotencia, recuperación (también de un objetivo borrado), paso cerrado, contratos malformados → `BLOCKED`, ledger truncado y encadenado, timeout de lock, límite por contrato, aprobación por paso, lock por worktree entre coordinadores, `dependsOn` |
+| Integración en paralelo | 5 | núcleo primero, lotes sólo para ramas independientes, restricciones declaradas y ciclos, simulación de conflictos sin escribir en el repo, CLI |
+| Adversarial transversal | 14 | PATH falso, `runtime_probe` pasivo, discovery en el host actual, fsmonitor, matcher, comparadores estrictos, JSON no estándar, inventario de aserciones |
 | Evidence Graph | 6 | estructura, enlaces, nodo aislado → `PARTIAL` |
 | Contrato de versión | 10 | versión, catálogo, protocolos del guard por comportamiento, `pyproject` en Python < 3.11, workspaces anidados |
 
@@ -91,7 +93,11 @@ Se intentaron y **no** se reprodujeron; no se modificó nada por su causa.
 - macOS se ejecuta en el CI de GitHub (`macos-latest`, ARM), no en hardware
   propio.
 - Requisito git ≥ 2.31 tomado de las notas de versión (`rev-parse
-  --path-format`); no se ejecutó contra un git anterior.
+  --path-format`); no se ejecutó contra un git anterior. La simulación de
+  conflictos de `integration_order.py` se ejecutó con git 2.47.3; con 2.34.1
+  responde `NOT_TESTED`, como está previsto.
+- El runner no coordina entre máquinas ni detecta en escritura que dos worktrees
+  cambian el mismo archivo (ver `concurrencia-y-orden.md` §3).
 - Los tres jobs del CI (Linux, macOS, Windows) corren en cada push; el último
   resultado consta en el PR.
 - El ZIP es determinista por plataforma/toolchain: Linux y Windows producen
