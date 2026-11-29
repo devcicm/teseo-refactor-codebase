@@ -152,8 +152,8 @@
     },
     {
       "id": "INTENT_APPROVAL",
-      "status": "NOT_IMPLEMENTED",
-      "claim": "El contrato autoriza alcance y caducidad, no el contenido de cada paso; el hash posterior lo declara el propio agente",
+      "status": "TESTED_SCOPE",
+      "claim": "Opcional: con stepApproval \"coordinator\" cada WRITE exige una fila del coordinador con paso, ruta y hash del contenido exactos; RECOVER no la requiere",
       "evidence": [
         "references/gobernanza-v2.5.md"
       ]

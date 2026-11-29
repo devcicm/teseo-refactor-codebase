@@ -86,6 +86,9 @@ def load_contract(p):
         raise Blocked('INVALID_SCOPE')
     if not isinstance(c.get('authorizedOperations'), list):
         raise Blocked('OPERATION_NOT_AUTHORIZED')
+    # Only the coordinator may approve a step; anything else is a wrong setting.
+    if 'stepApproval' in c and c['stepApproval'] != 'coordinator':
+        raise Blocked('INVALID_STEP_APPROVAL')
     if not isinstance(c.get('stateDir'), str) or not c['stateDir']:
         raise Blocked('MISSING_TRUSTED_STATE_DIR')
     # The coordinator sizes the limit to its project; the ceiling keeps a malformed
@@ -268,6 +271,49 @@ def append_ledger(state, row, prev=None):
     return row['hash']
 
 
+def load_approvals(state, limit):
+    """Rows of approvals.jsonl, issued by the coordinator. Empty when the file is absent.
+
+    The file lives in stateDir, which the agent must not be able to write: that
+    separation is what makes an approval mean anything.
+    """
+    p = state / 'approvals.jsonl'
+    if not p.exists():
+        return []
+    if p.is_symlink():
+        raise Blocked('APPROVALS_SYMLINK')
+    st = p.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        raise Blocked('INVALID_APPROVALS_FILE')
+    if st.st_mode & 0o022:
+        raise Blocked('UNSAFE_APPROVALS_PERMISSIONS')
+    rows = []
+    for line in p.read_bytes().split(b'\n'):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode('utf-8'))
+        except ValueError as e:
+            raise Blocked('APPROVALS_CORRUPT') from e
+        if not isinstance(row, dict):
+            raise Blocked('APPROVALS_CORRUPT')
+        rows.append(row)
+    return rows
+
+
+def step_approved(approvals, run_id, step, target, after_hash):
+    """True when the coordinator approved exactly this step: path and content hash included."""
+    for row in approvals:
+        issued = (row.get('runId'), row.get('stepId'), row.get('target'), row.get('expectedAfterSha256'))
+        if issued != (run_id, step, target, after_hash):
+            continue
+        expires = row.get('expiresAt')
+        if expires is not None and utc(expires) <= datetime.now(timezone.utc):
+            continue
+        return True
+    return False
+
+
 def acquire_lock(state):
     """Take the local runner lock or fail with LOCK_TIMEOUT; never wait forever."""
     lock_fd = os.open(state / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -345,13 +391,21 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                     and previous[0]['target'] == target):
                 return {'status': 'ALREADY_APPLIED', 'stepId': step, 'ledgerHead': head}
             raise Blocked('DUPLICATE_STEP_DIFFERENT_INTENT')
+        limit = c.get('maxContentBytes', MAX_CONTENT)
+        approval = None
+        if not recover and c.get('stepApproval') == 'coordinator':
+            # The contract authorizes a scope and an expiry. This additionally binds
+            # the coordinator to one step, one path and one content hash.
+            if not step_approved(load_approvals(state, limit), run_id, step, target,
+                                 intent.get('expectedAfterSha256')):
+                raise Blocked('STEP_NOT_APPROVED')
+            approval = 'coordinator'
         try:
             fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
         except FileNotFoundError as exc:
             # Only reachable when the target and its directory are both gone.
             raise Blocked('TARGET_DIRECTORY_MISSING') from exc
         recreating = False
-        limit = c.get('maxContentBytes', MAX_CONTENT)
         try:
             before, mode, uid, gid = read_regular(fd, name, limit)
             expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
@@ -436,6 +490,8 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                   'target': target, 'sha256': sha(data), 'ledgerHead': head}
         if recreating:
             result['recreated'] = True
+        if approval:
+            result['approval'] = approval
         if warnings:
             result['warnings'] = warnings
         return result

@@ -123,6 +123,25 @@ Reglas del ledger que el operador debe conocer:
 - Contrato o intent malformados, tipos inesperados, `approved` distinto de
   `true` o `authorizedOperations` que no sea lista: `BLOCKED`, nunca traceback.
 
+### Aprobación por paso (opcional)
+
+Por defecto el contrato autoriza un alcance y una caducidad, no el contenido: el
+`expectedAfterSha256` lo declara el propio agente. Un coordinador que deba
+aprobar cada cambio añade al contrato `"stepApproval": "coordinator"`. Entonces
+cada `WRITE` exige una fila en `<stateDir>/approvals.jsonl` que coincida
+exactamente en paso, ruta y hash del contenido:
+
+```json
+{"runId": "RUN-REEMPLAZAR", "stepId": "STEP-001", "target": "src/modulo.py", "expectedAfterSha256": "HASH-REAL-DESPUES"}
+```
+
+`expiresAt` es opcional y usa el mismo formato que el contrato. Sin fila
+coincidente el runner responde `STEP_NOT_APPROVED`. El archivo tiene que ser
+regular, sin enlace simbólico ni permisos de escritura para grupo u otros: la
+aprobación sólo significa algo si el agente no puede escribir en `stateDir`.
+`RECOVER` no requiere aprobación, porque restaura el before-image. Un contrato
+sin el campo sigue funcionando como antes.
+
 ## 3. Estados, rehidratación e integridad de contexto
 
 ```text
@@ -183,10 +202,9 @@ de control y resolver multiagente / CAS entre procesos y hosts.
    flags especiales del archivo.
 9. Límite de contenido: 2 MB por archivo por defecto (objetivo y carga útil);
    el contrato puede fijarlo con `maxContentBytes`, hasta 64 MiB.
-10. La autorización cubre alcance y caducidad, **no el contenido**: el
-    `expectedAfterSha256` lo declara el propio agente. Un coordinador que deba
-    aprobar cada cambio retiene la escritura y contrasta ese hash antes de
-    emitir el contrato del paso.
+10. Por defecto la autorización cubre alcance y caducidad, **no el contenido**.
+    Active `stepApproval: "coordinator"` cuando deba aprobarse cada cambio
+    (ver §2); sólo sirve si el agente no puede escribir en `stateDir`.
 
 ## 5. Diferencial, integral e invariantes
 

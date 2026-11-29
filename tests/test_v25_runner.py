@@ -375,6 +375,60 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn('hash', rows[0])
         self.assertNotIn('prev', rows[1])
 
+    def write_approvals(self, *rows):
+        path = self.state / 'approvals.jsonl'
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        path.chmod(0o600)
+
+    def test_step_approval_binds_path_and_content(self):
+        self.patch_contract(stepApproval='coordinator')
+        with self.assertRaisesRegex(Blocked, 'STEP_NOT_APPROVED'):  # nothing was ever approved
+            self.write()
+        after = runner.sha(b'after')
+        issued = {'runId': 'RUN-TEST', 'stepId': 'S1', 'target': 'src/one.txt'}
+        for label, wrong in (('another content', {**issued, 'expectedAfterSha256': '0' * 64}),
+                             ('another file', {**issued, 'expectedAfterSha256': after, 'target': 'src/run.sh'}),
+                             ('another run', {**issued, 'expectedAfterSha256': after, 'runId': 'RUN-OTHER'})):
+            with self.subTest(label):
+                self.write_approvals(wrong)
+                with self.assertRaisesRegex(Blocked, 'STEP_NOT_APPROVED'):
+                    self.write()
+            self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+        self.write_approvals({**issued, 'expectedAfterSha256': after})
+        result = self.write()
+        self.assertEqual((result['status'], result['approval']), ('APPLIED', 'coordinator'))
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')  # restoring needs no approval
+
+    def test_step_approval_expiry_and_untrusted_file(self):
+        self.patch_contract(stepApproval='coordinator')
+        expired = {'runId': 'RUN-TEST', 'stepId': 'S1', 'target': 'src/one.txt',
+                   'expectedAfterSha256': runner.sha(b'after'), 'expiresAt': '2020-01-01T00:00:00Z'}
+        self.write_approvals(expired)
+        with self.assertRaisesRegex(Blocked, 'STEP_NOT_APPROVED'):
+            self.write()
+        path = self.state / 'approvals.jsonl'
+        path.write_text('{not json\n')
+        with self.assertRaisesRegex(Blocked, 'APPROVALS_CORRUPT'):
+            self.write()
+        path.write_text(json.dumps(expired).replace('2020-01-01', '2099-01-01') + '\n')
+        path.chmod(0o666)  # writable by others: the agent could have approved itself
+        with self.assertRaisesRegex(Blocked, 'UNSAFE_APPROVALS_PERMISSIONS'):
+            self.write()
+        elsewhere = self.base / 'elsewhere.jsonl'
+        elsewhere.write_text('[]\n')
+        path.unlink()
+        path.symlink_to(elsewhere)
+        with self.assertRaisesRegex(Blocked, 'APPROVALS_SYMLINK'):
+            self.write()
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+
+    def test_step_approval_is_opt_in_and_validated(self):
+        self.assertEqual(self.write()['status'], 'APPLIED')  # a contract without the field needs nothing
+        self.patch_contract(stepApproval='agent')  # only the coordinator may approve
+        self.make_intent('src/one.txt', step='S2', before=b'after', after=b'later')
+        with self.assertRaisesRegex(Blocked, 'INVALID_STEP_APPROVAL'):
+            self.write()
+
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):
             with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):

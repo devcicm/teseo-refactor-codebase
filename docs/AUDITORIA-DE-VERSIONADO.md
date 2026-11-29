@@ -76,9 +76,6 @@ está reproducido, no inferido por lectura.
 | SHA del generador v2.4 registrado en `VALIDACION-v2.4.md` | En `main` el archivo (`4206badc…`) **no** coincide con su registro (`f2faf71a…`); la rama lo repara con un salto de línea, sin documentarlo | Documentado aquí | Comparación de blobs `main` vs rama |
 | "ZIP determinista" | Reproducible entre Linux py3.10 y py3.12; distinto en Windows | Limitación declarada | `README.md` |
 
-Pendiente de decisión del titular, no corregido aquí: la autorización cubre
-alcance y caducidad pero no el contenido de cada paso.
-
 Decidido por el titular el 2026-11-28: licencia **MIT** (`LICENSE`, incluida en
 el paquete distribuido) y candidato `2.5.0-rc.2`, que sustituye a `rc.1`.
 
@@ -94,3 +91,6 @@ test de regresión:
 | `RECOVER` no recreaba un objetivo borrado pese a haber respaldo válido | Lo recrea sólo con respaldo válido y modo registrado en el ledger; nunca se adivinan metadatos y un `WRITE` sigue sin crear archivos | `test_recover_recreates_a_deleted_target`, `test_recover_of_deleted_target_never_guesses_metadata` |
 | Límite de 2 MB por archivo, fijo y sin declarar | Campo de contrato opcional `maxContentBytes`, con techo de 64 MiB para que un contrato malformado no produzca lecturas sin límite | `test_content_limit_comes_from_the_contract`, `test_content_limit_is_bounded` |
 | Ledger JSONL sin autenticar: una fila editada no dejaba rastro | Cada fila encadena el SHA-256 de la anterior; reescritura o borrado interno es `BLOCKED`. Un truncamiento final requiere fijar `ledgerHead` fuera | `test_ledger_rows_are_chained`, `test_rewritten_ledger_row_is_blocked`, `test_removed_ledger_row_is_blocked` |
+| La autorización cubría alcance y caducidad, no el contenido de cada paso | Campo de contrato opcional `stepApproval: "coordinator"`: cada `WRITE` exige una fila del coordinador con paso, ruta y hash exactos. Opt-in: los contratos sin el campo no cambian | `test_step_approval_binds_path_and_content`, `test_step_approval_expiry_and_untrusted_file`, `test_step_approval_is_opt_in_and_validated` |
+
+Con esto ninguno de los puntos abiertos por la auditoría queda sin atender.
