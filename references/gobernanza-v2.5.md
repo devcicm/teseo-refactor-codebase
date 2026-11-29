@@ -69,6 +69,10 @@ otros grupos, pero **no demuestra separación entre agente y coordinador**.
 `approved` sólo vale como `true` booleano; `authorizedOperations` y
 `allowedPaths` tienen que ser listas.
 
+Campo opcional `maxContentBytes`: tamaño máximo por archivo, para el objetivo y
+la carga útil. Por defecto 2 000 000 de bytes; el contrato puede bajarlo o
+subirlo hasta 64 MiB, nunca más.
+
 En `allowedPaths`, `*` no cruza `/` pero **sí** casa con nombres que empiezan
 por punto (`src/*` incluye `src/.env`). `.git`, `..` y las rutas no canónicas
 (`src/./x`) se rechazan siempre.
@@ -169,7 +173,8 @@ exclusivo debe protegerlo y resolver multiagente / CAS entre procesos y hosts.
    `TARGET_DIRECTORY_MISSING`. Un `WRITE` nunca crea archivos.
 8. Se conservan bytes, modo y dueño; **no** xattrs, ACLs, enlaces duros ni
    flags especiales del archivo.
-9. Límite de contenido: 2 MB por archivo, para el objetivo y la carga útil.
+9. Límite de contenido: 2 MB por archivo por defecto (objetivo y carga útil);
+   el contrato puede fijarlo con `maxContentBytes`, hasta 64 MiB.
 10. La autorización cubre alcance y caducidad, **no el contenido**: el
     `expectedAfterSha256` lo declara el propio agente. Un coordinador que deba
     aprobar cada cambio retiene la escritura y contrasta ese hash antes de

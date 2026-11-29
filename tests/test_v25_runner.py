@@ -298,6 +298,36 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'TARGET_DIRECTORY_MISSING'):
             self.write(recover=True)
 
+    def test_content_limit_comes_from_the_contract(self):
+        small = b's'
+        big = b'x' * (runner.MAX_CONTENT + 100_000)
+        (self.ref / 'src' / 'big.txt').write_bytes(small)  # in scope, so no drift is raised
+        self.make_intent('src/big.txt', step='S1', before=small, after=big)
+        with self.assertRaisesRegex(Blocked, 'INVALID_PAYLOAD'):  # the default is 2 MB
+            self.write()
+        raised = {**self.contract, 'maxContentBytes': runner.MAX_CONTENT + 500_000}
+        self.write_contract(raised)
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.write_contract(self.contract)  # back to the default: the target is now too large
+        with self.assertRaisesRegex(Blocked, 'INVALID_TARGET_FILE'):
+            self.write(recover=True)
+        self.write_contract(raised)
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.assertEqual((self.ref / 'src' / 'big.txt').read_bytes(), small)
+
+    def test_content_limit_is_bounded(self):
+        ceiling = runner.MAX_CONTENT_CEILING
+        for bad in (0, -1, ceiling + 1, True, '3000000', 2.5):
+            with self.subTest(bad=bad):
+                self.patch_contract(maxContentBytes=bad)
+                with self.assertRaisesRegex(Blocked, 'INVALID_MAX_CONTENT'):
+                    self.write()
+        self.patch_contract(maxContentBytes=20)  # lowering it is a legitimate, stricter choice
+        self.make_intent('src/one.txt', before=b'before', after=b'a' * 50)  # target fits, payload does not
+        with self.assertRaisesRegex(Blocked, 'INVALID_PAYLOAD'):
+            self.write()
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):
             with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):

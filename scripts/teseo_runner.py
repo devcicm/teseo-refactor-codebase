@@ -31,7 +31,8 @@ except ImportError:
     # instead of letting the import fail.
     fcntl = None
 
-MAX_CONTENT = 2_000_000
+MAX_CONTENT = 2_000_000                 # bytes per file, target and payload alike
+MAX_CONTENT_CEILING = 64 * 1024 * 1024  # a contract may move the limit up to here, no further
 LOCK_TIMEOUT = 30  # seconds; a stuck holder must surface, not hang the caller
 BACKUP_NAME = re.compile(r'before-[0-9a-f]{32}')
 
@@ -87,6 +88,11 @@ def load_contract(p):
         raise Blocked('OPERATION_NOT_AUTHORIZED')
     if not isinstance(c.get('stateDir'), str) or not c['stateDir']:
         raise Blocked('MISSING_TRUSTED_STATE_DIR')
+    # The coordinator sizes the limit to its project; the ceiling keeps a malformed
+    # contract from turning the runner into an unbounded reader.
+    limit = c.get('maxContentBytes', MAX_CONTENT)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_CONTENT_CEILING:
+        raise Blocked('INVALID_MAX_CONTENT')
     root = Path(repo['refactorWorktree']).resolve()
     state = Path(c['stateDir']).resolve()
     if state == root or state.is_relative_to(root):
@@ -118,7 +124,7 @@ def load_intent(path, run_id):
     return intent
 
 
-def read_regular(fd, name):
+def read_regular(fd, name, limit=MAX_CONTENT):
     """Return (content, permission bits, uid, gid); content is None when absent."""
     try:
         f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -126,7 +132,7 @@ def read_regular(fd, name):
         return None, None, None, None
     try:
         s = os.fstat(f)
-        if not stat.S_ISREG(s.st_mode) or s.st_size > MAX_CONTENT:
+        if not stat.S_ISREG(s.st_mode) or s.st_size > limit:
             raise Blocked('INVALID_TARGET_FILE')
         chunks = []
         total = 0
@@ -135,7 +141,7 @@ def read_regular(fd, name):
             if not data:
                 break
             total += len(data)
-            if total > MAX_CONTENT:
+            if total > limit:
                 raise Blocked('OVERSIZED_TARGET')
             chunks.append(data)
         return b''.join(chunks), stat.S_IMODE(s.st_mode), s.st_uid, s.st_gid
@@ -312,8 +318,9 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             # Only reachable when the target and its directory are both gone.
             raise Blocked('TARGET_DIRECTORY_MISSING') from exc
         recreating = False
+        limit = c.get('maxContentBytes', MAX_CONTENT)
         try:
-            before, mode, uid, gid = read_regular(fd, name)
+            before, mode, uid, gid = read_regular(fd, name, limit)
             expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
             actual = sha(before) if before is not None else None
             if recover and actual == old['expectedBefore']:
@@ -347,10 +354,10 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                 if not content_path:
                     raise Blocked('CONTENT_REQUIRED')
                 payload = Path(content_path)
-                if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > MAX_CONTENT:
+                if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > limit:
                     raise Blocked('INVALID_PAYLOAD')
                 data = payload.read_bytes()
-                if len(data) > MAX_CONTENT or sha(data) != intent.get('expectedAfterSha256'):
+                if len(data) > limit or sha(data) != intent.get('expectedAfterSha256'):
                     raise Blocked('PAYLOAD_HASH_MISMATCH')
                 if before is None:
                     raise Blocked('NEW_FILES_NOT_SUPPORTED')
@@ -377,7 +384,7 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                                       'mode': mode, 'uid': uid, 'gid': gid,
                                       'baselineCommit': baseline, 'timestamp': now()})
             write_atomic(fd, name, data, mode, owner)
-            written, written_mode, _, _ = read_regular(fd, name)
+            written, written_mode, _, _ = read_regular(fd, name, limit)
             if sha(written) != sha(data):
                 raise Blocked('POST_WRITE_MISMATCH')
             if mode is not None and written_mode != mode:
