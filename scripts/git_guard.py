@@ -16,6 +16,11 @@ from path_policy import authorized, components, Denied
 
 TRUSTED_GIT = '/usr/bin/git' if Path('/usr/bin/git').is_file() else None
 GIT_TIMEOUT = 20
+# Options every command that renders a patch must carry. The repository's own
+# configuration (.git/config plus .gitattributes) may name an external diff or a
+# textconv program, and 'diff.external=false' does not disable it: git runs a
+# program called "false" and the diff fails.
+PATCH_SAFETY = ('--no-ext-diff', '--no-textconv')
 
 UNTRUSTED_GIT_ENV = (
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
@@ -39,17 +44,19 @@ def git_environment():
     env['GIT_CONFIG_SYSTEM'] = os.devnull
     env['GIT_NO_REPLACE_OBJECTS'] = '1'
     env['GIT_OPTIONAL_LOCKS'] = '0'
-    env['GIT_EXTERNAL_DIFF'] = '0'
     return env
 
 
 def git_command(repo):
-    """Shared prefix: fixed-path git, no fsmonitor, hooks or external diff."""
+    """Shared prefix: fixed-path git, no fsmonitor or hooks.
+
+    'status', 'rev-parse' and friends never render patches, so they need nothing
+    else. A command that does (diff, log -p, show) has to add PATCH_SAFETY.
+    """
     return [TRUSTED_GIT, '-C', str(repo), '--no-optional-locks',
             '-c', 'core.fsmonitor=false',
             '-c', 'core.hooksPath=/dev/null',
             '-c', 'core.untrackedCache=false',
-            '-c', 'diff.external=false',
             '--no-pager']
 
 

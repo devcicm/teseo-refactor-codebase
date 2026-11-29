@@ -314,7 +314,9 @@ AS-IS → paso → AS-BUILT.
 
 ## Gating de permisos Git (obligatorio)
 - **READ:** status, log, show, diff, blame, rev-parse, merge-base, reflog show,
-  worktree list; permitido en contexto ya autorizado, con límites de salida.
+  worktree list; permitido en contexto ya autorizado, con límites de salida. Los
+  comandos que pintan un parche llevan `--no-ext-diff --no-textconv`: un diff
+  ejecuta los drivers configurados en el repo analizado.
 - **PREPARE:** worktree add, branch nueva, commit de cambios verificados;
   requiere alcance/plan aprobado y preflight/postflight por runner.
 - **DIAGNOSE:** bisect, cherry-pick -n, restore temporal y pruebas históricas:

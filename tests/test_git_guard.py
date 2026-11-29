@@ -149,6 +149,29 @@ class TestGitGuard(unittest.TestCase):
         for label, bad in cases:
             with self.subTest(label), self.assertRaises(guard.Blocked):
                 guard.check_contract(bad, 'preflight', 'src/valid.txt')
+    def test_patch_rendering_never_runs_a_repo_diff_driver(self):
+        # .gitattributes plus .git/config may name an external diff or a textconv
+        # program, and it runs whenever a patch of committed content is rendered.
+        # 'diff.external=false' is no defence: git runs a program called "false"
+        # and the diff fails.
+        spy = self.original.parent / 'diff.sh'
+        marker = self.original.parent / 'ran'
+        spy.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 0\n')
+        spy.chmod(0o755)
+        g(self.refactor, 'config', 'diff.evil.textconv', str(spy))
+        common = g(self.refactor, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        (Path(common) / 'info' / 'attributes').write_text('src/*.txt diff=evil\n')
+        (self.refactor / 'src' / 'valid.txt').write_text('changed\n')
+        g(self.refactor, 'commit', '-qam', 'change')
+        plain = subprocess.run([GIT, '-C', str(self.refactor), 'diff', 'HEAD~1', 'HEAD'], capture_output=True)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertTrue(marker.exists())  # the fixture is real: a plain diff runs the program
+        marker.unlink()
+        out = guard.git(self.refactor, 'diff', *guard.PATCH_SAFETY, 'HEAD~1', 'HEAD')
+        self.assertFalse(marker.exists())
+        self.assertIn('diff --git', out)
+        self.assertNotIn('diff.external=false', guard.git_command(self.refactor))
+
     def test_target_inside_submodule_is_refused(self):
         d = self.original.parent
         sub = d / 'sub'

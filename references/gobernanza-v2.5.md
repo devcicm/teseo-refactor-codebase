@@ -14,6 +14,10 @@ alcance y su caducidad. El agente recibe únicamente capacidades necesarias.
   un submódulo se rechaza con `SUBMODULE_PATH_UNSUPPORTED`. Timeouts y fallos de
   git terminan en `BLOCKED`, no en traceback. No promete sandbox ni impide el
   acceso directo a Git o al sistema de archivos.
+  El guard no pinta parches. Cualquier comando que sí lo haga (`diff`, `show`,
+  `log -p`) debe llevar `--no-ext-diff --no-textconv`: el repo puede configurar
+  un driver que se ejecuta al generar el parche. `diff.external=false` y
+  `GIT_EXTERNAL_DIFF=0` no lo evitan, hacen fallar al diff.
 - `scripts/teseo_runner.py`: primitiva acotada de sustitución atómica de **un
   archivo regular ya existente** y recuperación del before-image, conservando el
   modo y dueño del archivo (un ejecutable no acaba en `0600`). No permite shell

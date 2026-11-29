@@ -10,7 +10,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Baseline C(P), Q(P), E(P), análisis diferencial e integral de cambios acumulados.
 - Máquina del tiempo de Git, worktrees de referencia/refactor, historia y diagnóstico.
 - Discovery pasivo sin lanzar herramientas externas detectadas; lectura confinada que declara su nivel de confinamiento.
-- Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes.
+- Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes. Los comandos que pintan parches llevan `--no-ext-diff --no-textconv`.
 - Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
 

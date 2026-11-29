@@ -48,7 +48,7 @@
     {
       "id": "GIT_GUARD",
       "status": "TESTED_SCOPE",
-      "claim": "Detecta ciertas derivas Git sin ejecutar fsmonitor, hooks ni filtros del repo; no inspecciona submodulos ni bloquea escrituras ajenas",
+      "claim": "Detecta ciertas derivas Git sin ejecutar fsmonitor, hooks, filtros ni drivers de diff del repo; no inspecciona submodulos ni bloquea escrituras ajenas",
       "evidence": [
         "scripts/git_guard.py",
         "tests/test_git_guard.py"
