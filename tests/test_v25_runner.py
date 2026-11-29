@@ -429,6 +429,83 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'INVALID_STEP_APPROVAL'):
             self.write()
 
+    def test_critical_section_is_bound_to_the_worktree(self):
+        # The ledger lock lives in stateDir. A second coordinator with its own
+        # ledger must still be excluded by a lock that belongs to the worktree.
+        import fcntl
+        other = self.base / 'control-other'
+        other.mkdir(mode=0o700)
+        self.patch_contract(stateDir=str(other))
+        held = os.open(git(self.ref, 'rev-parse', '--absolute-git-dir'), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a step of another coordinator is in flight
+            original = runner.LOCK_TIMEOUT
+            runner.LOCK_TIMEOUT = 0.3
+            try:
+                with self.assertRaisesRegex(Blocked, 'WORKTREE_LOCK_TIMEOUT'):
+                    self.write()
+            finally:
+                runner.LOCK_TIMEOUT = original
+            self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+            self.assertEqual(runner.read_ledger(other)[0], [])
+        finally:
+            os.close(held)
+        self.assertEqual(self.write()['status'], 'APPLIED')
+
+    def test_two_coordinators_cannot_lose_a_write(self):
+        # Reproduced on the published runner: coordinator X read "before" and
+        # waited, Y completed a whole step, then X wrote over it. Both reported
+        # APPLIED and COMMITTED, and the change of Y was gone. The worktree lock
+        # now puts Y behind X, and Y then sees the drift.
+        import threading
+        other = self.base / 'control-other'
+        other.mkdir(mode=0o700)
+        other_contract = self.base / 'run-other.json'
+        other_contract.write_text(json.dumps({**self.contract, 'runId': 'RUN-OTHER', 'stateDir': str(other)}))
+        other_contract.chmod(0o600)
+        other_intent = self.base / 'intent-other.json'
+        other_intent.write_text(json.dumps({'runId': 'RUN-OTHER', 'stepId': 'SY', 'target': 'src/one.txt',
+                                            'expectedBeforeSha256': runner.sha(b'before'),
+                                            'expectedAfterSha256': runner.sha(b'writer Y')}))
+        other_content = self.base / 'content-y'
+        other_content.write_bytes(b'writer Y')
+        self.make_intent('src/one.txt', step='SX', after=b'writer X')
+        release = threading.Event()
+        original_read, original_timeout = runner.read_regular, runner.LOCK_TIMEOUT
+
+        def read_then_wait(fd, name, limit=runner.MAX_CONTENT):
+            result = original_read(fd, name, limit)
+            if result[0] == b'before' and threading.current_thread().name == 'X':
+                release.wait(timeout=10)
+            return result
+
+        outcome = {}
+
+        def coordinator_x():
+            try:
+                outcome['X'] = runner.run(self.contract_path, self.intent, self.content)['status']
+            except Blocked as exc:
+                outcome['X'] = f'BLOCKED {exc}'
+
+        runner.read_regular = read_then_wait
+        runner.LOCK_TIMEOUT = 0.5
+        try:
+            x = threading.Thread(target=coordinator_x, name='X')
+            x.start()
+            time.sleep(0.3)  # X has read "before" and is holding the worktree lock
+            with self.assertRaisesRegex(Blocked, 'WORKTREE_LOCK_TIMEOUT'):
+                runner.run(other_contract, other_intent, other_content)
+            release.set()
+            x.join(timeout=10)
+        finally:
+            runner.read_regular = original_read
+            runner.LOCK_TIMEOUT = original_timeout
+        self.assertEqual(outcome, {'X': 'APPLIED'})
+        self.assertEqual(runner.read_ledger(other)[0], [])  # Y never reached PREPARED
+        with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
+            runner.run(other_contract, other_intent, other_content)  # Y retries: no silent overwrite
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'writer X')
+
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):
             with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):

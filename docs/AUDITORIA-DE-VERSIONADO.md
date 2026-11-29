@@ -94,3 +94,24 @@ test de regresión:
 | La autorización cubría alcance y caducidad, no el contenido de cada paso | Campo de contrato opcional `stepApproval: "coordinator"`: cada `WRITE` exige una fila del coordinador con paso, ruta y hash exactos. Opt-in: los contratos sin el campo no cambian | `test_step_approval_binds_path_and_content`, `test_step_approval_expiry_and_untrusted_file`, `test_step_approval_is_opt_in_and_validated` |
 
 Con esto ninguno de los puntos abiertos por la auditoría queda sin atender.
+
+## Concurrencia entre agentes y aserciones (2026-11-29)
+
+El titular preguntó qué hace la skill cuando varios agentes refactorizan en
+paralelo y cómo trata las aserciones del código. Se respondió ejecutando el
+runner publicado (`4530418`) sobre repositorios desechables, no por lectura:
+
+| Escenario | Resultado | Lectura |
+|---|---|---|
+| Un worktree, 8 agentes a la vez, un contrato y un ledger | 8 `APPLIED`, ledger íntegro y encadenado | el lock del ledger serializa bien |
+| Dos agentes, el mismo archivo, el mismo ledger | uno `APPLIED`, el otro `SOURCE_CONTENT_DRIFT` | sin pérdida |
+| Diez worktrees cambiando el mismo archivo | 10 `APPLIED`; el conflicto aparece al integrar el segundo; ocho quedan sobre el baseline viejo | no hay detección de solape ni orden de integración |
+| Un agente confirma en su worktree | su siguiente paso da `HEAD_DRIFT` | el anclaje obliga al coordinador a reanclar |
+| Dos coordinadores (dos ledgers) sobre un worktree, escalonados | ambos `APPLIED` y `COMMITTED`; el cambio de uno se pierde | el lock estaba atado al ledger y no al worktree |
+| «aserción» en todo el repo | cero apariciones | no tratadas en absoluto |
+
+Tratamiento, un commit por punto:
+
+| Hallazgo | Tratamiento | Verificación |
+|---|---|---|
+| Lock atado al ledger | Segundo lock sobre el directorio git del worktree | `test_two_coordinators_cannot_lose_a_write`, `test_critical_section_is_bound_to_the_worktree` |

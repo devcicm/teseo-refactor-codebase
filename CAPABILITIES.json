@@ -82,6 +82,15 @@
       ]
     },
     {
+      "id": "MULTI_COORDINATOR_EXCLUSION",
+      "status": "TESTED_SCOPE",
+      "claim": "Dos coordinadores con ledgers distintos no escriben a la vez el mismo worktree (lock sobre su directorio git). No coordina entre maquinas",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
       "id": "LEDGER_CHAIN",
       "status": "TESTED_SCOPE",
       "claim": "Filas del ledger encadenadas por SHA-256: detectan reescritura, borrado o reorden internos. No un truncamiento por el final: fijar ledgerHead fuera",

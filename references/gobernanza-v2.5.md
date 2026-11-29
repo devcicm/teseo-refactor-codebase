@@ -178,10 +178,14 @@ de control y resolver multiagente / CAS entre procesos y hosts.
    `git add/commit`, nuevas rutas, reestructuración multiarchivo y cambios
    externos siguen en modo plan/documentación; deben pasar por un runner
    expandido con atomicidad a nivel de paso, no por operaciones no supervisadas.
-2. El runner usa un lock POSIX local, que **no coordina máquinas distintas**.
-   Procesos que no cooperen pueden modificar el archivo tras preflight.
-   La sustitución es atómica en el directorio padre; no equivale a aislamiento
-   global y sigue existiendo un límite TOCTOU frente a otros escritores.
+2. El runner toma dos locks POSIX locales: uno sobre el ledger (`stateDir`) y
+   otro sobre el directorio git del worktree. Así, dos coordinadores con
+   ledgers distintos sobre el mismo worktree se excluyen entre sí
+   (`WORKTREE_LOCK_TIMEOUT`); antes, el segundo sobrescribía al primero y ambos
+   ledgers decían `COMMITTED`. **No coordina máquinas distintas**, y procesos
+   que no cooperen pueden modificar el archivo tras preflight. La sustitución es
+   atómica en el directorio padre; no equivale a aislamiento global y sigue
+   existiendo un límite TOCTOU frente a otros escritores.
 3. Restaurar un before-image **no revierte** datos, correos, eventos, recursos
    externos ni migraciones. Evaluar cada efecto según E(P), aislar y ensayar
    recuperación separada. Ante efectos irreversibles, no ejecutar prueba real.

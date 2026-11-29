@@ -315,21 +315,48 @@ def step_approved(approvals, run_id, step, target, after_hash):
 
 
 def acquire_lock(state):
-    """Take the local runner lock or fail with LOCK_TIMEOUT; never wait forever."""
+    """Take the ledger lock or fail with LOCK_TIMEOUT; never wait forever."""
     lock_fd = os.open(state / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        lock_or_timeout(lock_fd, 'LOCK_TIMEOUT: another runner holds the ledger')
+    except BaseException:
+        os.close(lock_fd)
+        raise
+    return lock_fd
+
+
+def acquire_worktree_lock(git_dir):
+    """Bind the critical section to the worktree, not only to the ledger.
+
+    The ledger lock lives in stateDir, so two coordinators with different
+    stateDirs would not exclude each other: the later write silently replaced
+    the earlier one and both ledgers said COMMITTED. An advisory lock on the
+    worktree's own git directory is shared by every coordinator that targets
+    this worktree, and leaves no file behind. The path comes from the contract:
+    opening a directory read-only is harmless even when it is wrong; the
+    preflight that follows is what rejects a mismatching git directory.
+    """
+    fd = os.open(git_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        lock_or_timeout(fd, 'WORKTREE_LOCK_TIMEOUT: another coordinator holds this worktree')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def lock_or_timeout(fd, message):
     deadline = time.monotonic() + LOCK_TIMEOUT
     while True:
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return lock_fd
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
         except OSError as e:
             # EACCES is what some network filesystems report for a held flock.
             if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
-                os.close(lock_fd)
                 raise
             if time.monotonic() >= deadline:
-                os.close(lock_fd)
-                raise Blocked('LOCK_TIMEOUT: another runner holds the ledger')
+                raise Blocked(message) from e
             time.sleep(0.1)
 
 
@@ -356,8 +383,17 @@ def run(contract_path, intent_path, content_path=None, recover=False):
     state = Path(c['stateDir']).resolve()
     baseline = c['repository'].get('baselineCommit')
     lock_fd = acquire_lock(state)
+    worktree_fd = None
     try:
-        # Identity and allowed paths are checked under the local runner lock.
+        # Two locks, two scopes: the ledger (stateDir) and the worktree itself, so
+        # that coordinators with separate ledgers still exclude each other. Opening
+        # a directory read-only is harmless even if the contract names a wrong one:
+        # the preflight below rejects it.
+        git_dir = c['repository'].get('gitDir')
+        if not isinstance(git_dir, str) or not git_dir:
+            raise Blocked('INVALID_REPOSITORY_IDENTITY')
+        worktree_fd = acquire_worktree_lock(git_dir)
+        # Identity and allowed paths are checked under both locks.
         # El guard valida explicitamente compatibilidad v2.4/v2.5.
         check_contract(c, 'preflight', target)
         ledger, warnings, head = read_ledger(state)
@@ -496,6 +532,8 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             result['warnings'] = warnings
         return result
     finally:
+        if worktree_fd is not None:
+            os.close(worktree_fd)  # releases the advisory lock on the git directory
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
 
