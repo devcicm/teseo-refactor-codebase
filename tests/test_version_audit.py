@@ -61,7 +61,22 @@ class VersionContractTest(unittest.TestCase):
             x=version_audit.inventory_project(root)
             self.assertEqual(x['items'][0]['declared_version'],'1.2.3')
             self.assertEqual(x['items'][0]['effective_runtime'],'UNVERIFIED')
-            self.assertTrue(x['limitations'])  # top-level only: said, not implied
+            self.assertTrue(x['limitations'])  # what is not looked at is said, not implied
+    def test_inventory_reports_nested_workspace_manifests(self):
+        # A monorepo declares its versions inside its workspaces, not only at the root.
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/'package.json').write_text('{"version":"1.0.0"}')
+            (root/'packages'/'a').mkdir(parents=True);(root/'packages'/'a'/'package.json').write_text('{"version":"2.0.0"}')
+            (root/'services'/'api').mkdir(parents=True);(root/'services'/'api'/'Api.csproj').write_text('<Project/>')
+            (root/'node_modules'/'dep').mkdir(parents=True)
+            (root/'node_modules'/'dep'/'package.json').write_text('{"version":"9.9.9"}')   # a dependency, not the project
+            deep=root/'a'/'b'/'c'/'d'/'e';deep.mkdir(parents=True)
+            (deep/'package.json').write_text('{"version":"0.0.1"}')                          # beyond the bound
+            x=version_audit.inventory_project(root)
+            self.assertEqual([i['path'] for i in x['items']],['package.json','packages/a/package.json','services/api/Api.csproj'])
+            self.assertEqual([i.get('declared_version') for i in x['items']],['1.0.0','2.0.0',None])
+            self.assertFalse(x['truncated'])
     @unittest.skipUnless(can_symlink(),'symlinks unavailable on this host')
     def test_inventory_ignores_symlink(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as ext:

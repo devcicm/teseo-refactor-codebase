@@ -93,7 +93,7 @@
     {
       "id": "VERSION_PURPOSE_GATE",
       "status": "TESTED_SCOPE",
-      "claim": "Auditor estatico de versiones declaradas y coherencia interna de la distribucion, no prueba compatibilidad runtime",
+      "claim": "Auditor estatico de manifiestos propios (raiz y workspaces anidados hasta 4 niveles) y coherencia interna de la distribucion, no prueba compatibilidad runtime",
       "evidence": [
         "scripts/version_audit.py",
         "tests/test_version_audit.py"

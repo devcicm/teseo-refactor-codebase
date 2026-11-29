@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -89,44 +90,64 @@ def audit_self(root=ROOT):
 MANIFESTS=(
     'package.json','pyproject.toml','Cargo.toml','go.mod','composer.json',
     'gradle.properties','pom.xml','Dockerfile','global.json','.tool-versions',
-    '.nvmrc','.node-version','.python-version','Gemfile','*.csproj',
+    '.nvmrc','.node-version','.python-version','Gemfile',
     'package-lock.json','pnpm-lock.yaml','yarn.lock','poetry.lock','Cargo.lock',
 )
+MANIFEST_SUFFIXES=('.csproj',)
+# Dependencies, build output and VCS trees are not the project's own declarations.
+SKIP_DIRS={'.git','.hg','.svn','node_modules','vendor','dist','build','target',
+           'bin','obj','.venv','venv','__pycache__','.next','.cache'}
+MAX_DEPTH=4      # directories below the root: monorepos nest workspaces a few levels down
+MAX_ITEMS=500
+
+def manifest_files(root):
+    """Own manifests: the root first, then nested workspaces within a bounded depth."""
+    found=[]
+    for base,dirs,files in os.walk(root):
+        depth=len(Path(base).relative_to(root).parts)
+        dirs[:]=sorted(d for d in dirs if d not in SKIP_DIRS and not (Path(base)/d).is_symlink())
+        if depth>=MAX_DEPTH:dirs[:]=[]
+        for name in sorted(files):
+            if name in MANIFESTS or name.lower().endswith(MANIFEST_SUFFIXES):found.append(Path(base)/name)
+    return found
 
 def inventory_project(root):
     root=Path(root).resolve(strict=True)
     if not root.is_dir(): raise ValueError('PROJECT_NOT_DIRECTORY')
-    items=[]
-    for pattern in MANIFESTS:
-        for p in sorted(root.glob(pattern)):
-            if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root):continue
-            size=p.stat().st_size
-            if size>500_000:
-                items.append({'path':p.name,'status':'SKIPPED_OVERSIZE'})
-                continue
-            h=hashlib.sha256(p.read_bytes()).hexdigest()
-            entry={'path':p.name,'sha256':h,'status':'DECLARED_CANDIDATE','effective_runtime':'UNVERIFIED'}
-            if p.name=='package.json':
+    items=[];truncated=False
+    # A monorepo declares its versions inside its workspaces, not only at the root.
+    for p in manifest_files(root):
+        if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root):continue
+        if len(items)>=MAX_ITEMS:truncated=True;break
+        size=p.stat().st_size
+        relative=p.relative_to(root).as_posix()
+        if size>500_000:
+            items.append({'path':relative,'status':'SKIPPED_OVERSIZE'})
+            continue
+        h=hashlib.sha256(p.read_bytes()).hexdigest()
+        entry={'path':relative,'sha256':h,'status':'DECLARED_CANDIDATE','effective_runtime':'UNVERIFIED'}
+        if p.name=='package.json':
+            try:
+                o=_load_json(p)
+                entry['declared_version']=o.get('version')
+                entry['engine_constraints']=o.get('engines',{})
+            except (ValueError,OSError):entry['parse_status']='UNVERIFIED'
+        elif p.name=='pyproject.toml':
+            try:
+                import tomllib
+            except ModuleNotFoundError:  # Python < 3.11: report the gap instead of crashing
+                entry['parse_status']='UNVERIFIED';entry['parse_reason']='pyproject.toml needs Python 3.11+ (tomllib)'
+            else:
                 try:
-                    o=_load_json(p)
-                    entry['declared_version']=o.get('version')
-                    entry['engine_constraints']=o.get('engines',{})
-                except (ValueError,OSError):entry['parse_status']='UNVERIFIED'
-            elif p.name=='pyproject.toml':
-                try:
-                    import tomllib
-                except ModuleNotFoundError:  # Python < 3.11: report the gap instead of crashing
-                    entry['parse_status']='UNVERIFIED';entry['parse_reason']='pyproject.toml needs Python 3.11+ (tomllib)'
-                else:
-                    try:
-                        o=tomllib.loads(p.read_text(encoding='utf-8'))
-                        entry['declared_version']=o.get('project',{}).get('version')
-                        entry['python_constraint']=o.get('project',{}).get('requires-python')
-                    except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
-            items.append(entry)
+                    o=tomllib.loads(p.read_text(encoding='utf-8'))
+                    entry['declared_version']=o.get('project',{}).get('version')
+                    entry['python_constraint']=o.get('project',{}).get('requires-python')
+                except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
+        items.append(entry)
     return {'root':str(root),'source':'STATIC_MANIFEST_EVIDENCE',
             'warning':'No executable, database, runtime or deployment is invoked. Declarations are candidates; effective versions, behavior and purpose require independent evidence.',
-            'limitations':['Top-level manifests only: nested packages (monorepos, workspaces) are not inventoried'],
+            'limitations':['Dependency and build directories are skipped; nested workspaces are inventoried up to %d levels below the root'%MAX_DEPTH],
+            'truncated':truncated,
             'items':items}
 
 

@@ -79,7 +79,17 @@ está reproducido, no inferido por lectura.
 Pendiente de decisión del titular, no corregido aquí: la autorización cubre
 alcance y caducidad pero no el contenido de cada paso; el ledger no está
 encadenado criptográficamente; `RECOVER` no recrea archivos borrados; el
-inventario `--project` sólo mira la raíz del repo; el límite de 2 MB por archivo.
+límite de 2 MB por archivo.
 
 Decidido por el titular el 2026-11-28: licencia **MIT** (`LICENSE`, incluida en
 el paquete distribuido) y candidato `2.5.0-rc.2`, que sustituye a `rc.1`.
+
+## Pendientes atendidos después de la auditoría
+
+A petición del titular, cada punto abierto se atiende en su propio commit con
+test de regresión:
+
+| Pendiente | Tratamiento | Verificación |
+|---|---|---|
+| `--project` sólo miraba la raíz del repo | Recorrido acotado de workspaces anidados (hasta 4 niveles), sin bajar en dependencias ni carpetas de build; tope de 500 entradas declarado en `truncated` | `test_inventory_reports_nested_workspace_manifests` |
+| macOS declarado como host soportado sin haberse ejecutado | Job de CI en matriz `ubuntu-latest` + `macos-latest` | CI real: 61/61 en `macos-26-arm64` |
