@@ -82,6 +82,24 @@
       ]
     },
     {
+      "id": "INTEGRATION_ORDER",
+      "status": "TESTED_SCOPE",
+      "claim": "Propone orden y lotes de integracion para ramas en paralelo a partir de restricciones declaradas, del nucleo declarado y del acoplamiento detectado, y simula conflictos con merge-tree sin escribir en el repo. No rebasa, no fusiona ni compila",
+      "evidence": [
+        "scripts/integration_order.py",
+        "references/concurrencia-y-orden.md",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "PARALLEL_INTEGRATION",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "El runner no detecta en escritura que dos worktrees cambian el mismo archivo; no hay cola de integracion, rebase automatico ni coordinacion entre maquinas",
+      "evidence": [
+        "references/concurrencia-y-orden.md"
+      ]
+    },
+    {
       "id": "STEP_DEPENDENCIES",
       "status": "TESTED_SCOPE",
       "claim": "Un paso puede declarar dependsOn (runId/stepId) y el WRITE no procede hasta que esos pasos consten como COMMITTED en el ledger compartido",

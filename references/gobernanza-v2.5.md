@@ -98,7 +98,8 @@ Intent `WRITE`:
 `stateDir`. Cada entrada es `runId/stepId` y tiene que figurar como
 `COMMITTED` en el ledger; si falta alguna, el `WRITE` responde
 `DEPENDENCY_NOT_MET:...` sin tocar nada. `RECOVER` no está sujeto a
-dependencias.
+dependencias. Varios worktrees en paralelo se integran con
+`references/concurrencia-y-orden.md`.
 
 Uso condicionado al contrato confiable:
 

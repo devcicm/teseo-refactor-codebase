@@ -109,6 +109,8 @@ runner publicado (`4530418`) sobre repositorios desechables, no por lectura:
 | Un agente confirma en su worktree | su siguiente paso da `HEAD_DRIFT` | el anclaje obliga al coordinador a reanclar |
 | Dos coordinadores (dos ledgers) sobre un worktree, escalonados | ambos `APPLIED` y `COMMITTED`; el cambio de uno se pierde | el lock estaba atado al ledger y no al worktree |
 | «aserción» en todo el repo | cero apariciones | no tratadas en absoluto |
+| `git diff A B` sobre un repo con driver `textconv` por atributos | el programa del repo se ejecuta | las jugadas «READ» de la skill no eran pasivas |
+| `diff.external=false` / `GIT_EXTERNAL_DIFF=0` (blindaje del guard) | `cannot run 0`, `external diff died` | no desactivaban el diff: lo rompían |
 
 Tratamiento, un commit por punto:
 
@@ -116,3 +118,5 @@ Tratamiento, un commit por punto:
 |---|---|---|
 | Lock atado al ledger | Segundo lock sobre el directorio git del worktree | `test_two_coordinators_cannot_lose_a_write`, `test_critical_section_is_bound_to_the_worktree` |
 | Sin orden entre agentes que comparten ledger | Campo de intent opcional `dependsOn` (`runId/stepId`): el `WRITE` no procede hasta que esos pasos consten como `COMMITTED` | `test_step_waits_for_declared_predecessors`, `test_step_dependencies_are_validated_and_never_hold_back_recovery` |
+| Sin orden de integración entre worktrees ni idea de «núcleo» | `integration_order.py`: orden a partir de restricciones declaradas, núcleo declarado (`--core-paths`) y acoplamiento detectado; lotes sólo para ramas independientes; simulación de conflictos con `merge-tree` sin tocar el repo. La compuerta compilar → aserciones → reanclar queda en `concurrencia-y-orden.md` | `test_core_goes_first_and_independent_branches_share_a_batch`, `test_simulation_names_the_conflicting_branch_and_writes_nothing` |
+| Jugadas «READ» que pintan parches ejecutaban drivers del repo; el blindaje del guard rompía el diff | Se retiran `diff.external=false` y `GIT_EXTERNAL_DIFF=0`; `PATCH_SAFETY` (`--no-ext-diff --no-textconv`) en todo comando que pinte parches | `test_patch_rendering_never_runs_a_repo_diff_driver` |

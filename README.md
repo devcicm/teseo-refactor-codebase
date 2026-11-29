@@ -13,6 +13,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes. Los comandos que pintan parches llevan `--no-ext-diff --no-textconv`.
 - Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
+- Varios agentes en worktrees paralelos: orden de integración derivado del núcleo y del acoplamiento, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
 
 ## Contrato verificable de versión y propósito
 
@@ -47,6 +48,7 @@ scripts/
   evidence_graph.py         # esquema / relaciones de evidencia
   version_audit.py          # contrato de versión/propósito de la skill
   runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db
+  integration_order.py      # orden y lotes de integración para ramas en paralelo
   adapters/                 # ejemplos tecnológicos opcionales
 tests/                      # pruebas sintéticas y adversariales
 crear_skill_refactor_v2.5.py # empaquetador reproducible
@@ -83,7 +85,7 @@ Para un cambio autorizado de fuentes, primero ejecutar tests y luego `python cre
 
 ## Frontera de confianza / limitaciones
 
-Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad; para exigir la aprobación del contenido de cada paso, `"stepApproval": "coordinator"`. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images (bytes, modo y dueño, no xattrs/ACL), también de un archivo borrado si el respaldo es válido; no revierte transacciones externas. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos.
+Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad; para exigir la aprobación del contenido de cada paso, `"stepApproval": "coordinator"`. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images (bytes, modo y dueño, no xattrs/ACL), también de un archivo borrado si el respaldo es válido; no revierte transacciones externas. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos. Con varios worktrees en paralelo, el runner no detecta que dos de ellos cambian el mismo archivo: eso aparece al integrar. `integration_order.py` propone un orden y no lo ejecuta.
 
 Especificación y ejemplo de contrato: [`references/gobernanza-v2.5.md`](references/gobernanza-v2.5.md).
 

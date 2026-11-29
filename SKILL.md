@@ -305,6 +305,14 @@ dimensión activa de E cambia sin autorización, el paso falla aunque los tests
 pasen.** Si C rompe paridad: detén el cambio, diagnostica con Git y revierte exclusivamente las modificaciones atribuibles al paso y autorizadas; nunca uses `reset --hard`/`clean` como recuperación automática. Nunca actualices el golden
 master para hacer verde el cambio.
 
+**Varios agentes en worktrees paralelos:** el runner serializa un ledger
+compartido y excluye a los coordinadores que apuntan al mismo worktree, pero no
+ve el solape entre worktrees ni integra nada. El orden de integración no se
+adivina: `scripts/integration_order.py` lo deriva de las restricciones
+declaradas, del núcleo (`--core-paths`) y del acoplamiento detectado, y simula
+los conflictos. Cada lote pasa por la compuerta compilar → aserciones →
+reanclar. Ver `references/concurrencia-y-orden.md`.
+
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,
 incidentes, bugs y decisiones, cobertura VERIFIED/PARTIAL/BLOCKED, segmentación, cambios Git por commit y límites de diagnóstico. Genera `ARQUITECTURA-AS-BUILT.md` con los mismos
