@@ -6,30 +6,48 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Actions are pinned by commit SHA; the release each one corresponds to is in the comment.
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # POSIX hosts: the runner and the guard need /usr/bin/git.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Tests and integrity
+      - name: Tests and packaging
         run: |
           python -m unittest discover -s tests -v
           python scripts/version_audit.py --self-check
           python crear_skill_refactor_v2.5.py --check
           python crear_skill_refactor_v2.5.py
-          cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256
+      # The standard tool on Linux proves the manifest stays consumable as-is.
+      - name: Verify packaged manifest (sha256sum)
+        if: runner.os == 'Linux'
+        run: cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256
+      - name: Verify packaged manifest
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib
+          root = pathlib.Path('dist/refactor-codebase')
+          entries = [line.split('  ', 1) for line in (root / 'MANIFEST.sha256').read_text(encoding='utf-8').splitlines()]
+          bad = [name for digest, name in entries if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest]
+          raise SystemExit('MANIFEST MISMATCH: ' + ', '.join(bad) if bad else 0)
+          PY
   test-windows:
     # Discovery must work on Windows and the POSIX-only parts must SKIP with a
     # reason. Before this job existed they errored, or returned nothing silently.
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Portable tests and packaging
@@ -39,3 +57,13 @@ jobs:
           python scripts/version_audit.py --self-check
           python crear_skill_refactor_v2.5.py --check
           python crear_skill_refactor_v2.5.py
+      - name: Verify packaged manifest
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib
+          root = pathlib.Path('dist/refactor-codebase')
+          entries = [line.split('  ', 1) for line in (root / 'MANIFEST.sha256').read_text(encoding='utf-8').splitlines()]
+          bad = [name for digest, name in entries if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest]
+          raise SystemExit('MANIFEST MISMATCH: ' + ', '.join(bad) if bad else 0)
+          PY
