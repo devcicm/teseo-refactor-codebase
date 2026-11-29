@@ -77,10 +77,12 @@ class RunnerTest(unittest.TestCase):
     def patch_contract(self, **changes):
         self.write_contract({**self.contract, **changes})
 
-    def make_intent(self, target, step='S1', before=b'before', after=b'after'):
-        self.intent.write_text(json.dumps({'runId': 'RUN-TEST', 'stepId': step, 'target': target,
-                                           'expectedBeforeSha256': runner.sha(before),
-                                           'expectedAfterSha256': runner.sha(after)}))
+    def make_intent(self, target, step='S1', before=b'before', after=b'after', depends=None):
+        intent = {'runId': 'RUN-TEST', 'stepId': step, 'target': target,
+                  'expectedBeforeSha256': runner.sha(before), 'expectedAfterSha256': runner.sha(after)}
+        if depends is not None:
+            intent['dependsOn'] = depends
+        self.intent.write_text(json.dumps(intent))
         self.content.write_bytes(after)
 
     def write(self, recover=False):
@@ -505,6 +507,46 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
             runner.run(other_contract, other_intent, other_content)  # Y retries: no silent overwrite
         self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'writer X')
+
+    def test_step_waits_for_declared_predecessors(self):
+        # Agents that share a ledger order themselves: a step names the steps,
+        # of any run, that must be COMMITTED before it may be written.
+        self.make_intent('src/one.txt', step='S2', before=b'after', after=b'later',
+                         depends=['RUN-TEST/S1', 'RUN-OTHER/S9'])
+        with self.assertRaisesRegex(Blocked, 'DEPENDENCY_NOT_MET:RUN-TEST/S1,RUN-OTHER/S9'):
+            self.write()
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+        self.make_intent('src/one.txt', step='S1')  # S1 goes first
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.make_intent('src/one.txt', step='S2', before=b'after', after=b'later',
+                         depends=['RUN-TEST/S1', 'RUN-OTHER/S9'])
+        with self.assertRaisesRegex(Blocked, 'DEPENDENCY_NOT_MET:RUN-OTHER/S9'):
+            self.write()  # still waiting for the other agent's step
+        other_contract = self.base / 'run-other.json'  # another agent, same worktree and ledger
+        other_contract.write_text(json.dumps({**self.contract, 'runId': 'RUN-OTHER'}))
+        other_contract.chmod(0o600)
+        other_intent = self.base / 'intent-other.json'
+        other_intent.write_text(json.dumps({'runId': 'RUN-OTHER', 'stepId': 'S9', 'target': 'src/ro.cfg',
+                                            'expectedBeforeSha256': runner.sha(b'x=1\n'),
+                                            'expectedAfterSha256': runner.sha(b'x=9\n')}))
+        other_content = self.base / 'content-other'
+        other_content.write_bytes(b'x=9\n')
+        self.assertEqual(runner.run(other_contract, other_intent, other_content)['status'], 'APPLIED')
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'later')
+        prepared = [row for row in runner.read_ledger(self.state)[0] if row['stepId'] == 'S2'][0]
+        self.assertEqual(prepared['dependsOn'], ['RUN-TEST/S1', 'RUN-OTHER/S9'])
+
+    def test_step_dependencies_are_validated_and_never_hold_back_recovery(self):
+        for bad in ('RUN-TEST/S1', ['S1'], [1]):
+            with self.subTest(bad=bad):
+                self.make_intent('src/one.txt', depends=bad)
+                with self.assertRaisesRegex(Blocked, 'INVALID_DEPENDS_ON'):
+                    self.write()
+        self.make_intent('src/one.txt')
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.make_intent('src/one.txt', depends=['RUN-OTHER/never'])
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
 
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):

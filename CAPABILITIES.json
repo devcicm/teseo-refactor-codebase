@@ -82,6 +82,15 @@
       ]
     },
     {
+      "id": "STEP_DEPENDENCIES",
+      "status": "TESTED_SCOPE",
+      "claim": "Un paso puede declarar dependsOn (runId/stepId) y el WRITE no procede hasta que esos pasos consten como COMMITTED en el ledger compartido",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
       "id": "MULTI_COORDINATOR_EXCLUSION",
       "status": "TESTED_SCOPE",
       "claim": "Dos coordinadores con ledgers distintos no escriben a la vez el mismo worktree (lock sobre su directorio git). No coordina entre maquinas",

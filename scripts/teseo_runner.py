@@ -35,6 +35,7 @@ MAX_CONTENT = 2_000_000                 # bytes per file, target and payload ali
 MAX_CONTENT_CEILING = 64 * 1024 * 1024  # a contract may move the limit up to here, no further
 LOCK_TIMEOUT = 30  # seconds; a stuck holder must surface, not hang the caller
 BACKUP_NAME = re.compile(r'before-[0-9a-f]{32}')
+DEPENDENCY = re.compile(r'[^/\s]+/[^/\s]+')   # runId/stepId, as recorded in the ledger
 
 
 def sha(data: bytes) -> str:
@@ -124,7 +125,16 @@ def load_intent(path, run_id):
     step = intent.get('stepId')
     if intent.get('runId') != run_id or not isinstance(step, str) or not step:
         raise Blocked('INTENT_IDENTITY_MISMATCH')
+    required = intent.get('dependsOn', [])
+    if not isinstance(required, list) or any(not isinstance(x, str) or not DEPENDENCY.fullmatch(x) for x in required):
+        raise Blocked('INVALID_DEPENDS_ON')
     return intent
+
+
+def unmet_dependencies(ledger, required):
+    """Predecessors the intent declares that this ledger does not show as COMMITTED."""
+    committed = {(r.get('runId'), r.get('stepId')) for r in ledger if r.get('op') == 'COMMITTED'}
+    return [item for item in required if tuple(item.split('/', 1)) not in committed]
 
 
 def read_regular(fd, name, limit=MAX_CONTENT):
@@ -399,6 +409,13 @@ def run(contract_path, intent_path, content_path=None, recover=False):
         ledger, warnings, head = read_ledger(state)
         run_id = c['runId']
         step = intent['stepId']
+        required = intent.get('dependsOn', [])
+        if not recover:
+            # Order between agents that share a ledger: a step names the steps,
+            # of any run, that must be COMMITTED before it may be written.
+            pending = unmet_dependencies(ledger, required)
+            if pending:
+                raise Blocked('DEPENDENCY_NOT_MET:' + ','.join(pending))
         mine = [r for r in ledger if r.get('runId') == run_id and r.get('stepId') == step]
         previous = [r for r in mine if r.get('op') == 'PREPARED']
         committed = [r for r in mine if r.get('op') == 'COMMITTED']
@@ -504,6 +521,7 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                                              'target': target, 'expectedBefore': expected,
                                              'expectedAfter': sha(data), 'backupName': backup_name,
                                              'segment': c['scope'].get('segment'),
+                                             'dependsOn': required,
                                              'mode': mode, 'uid': uid, 'gid': gid,
                                              'baselineCommit': baseline, 'timestamp': now()}, head)
             write_atomic(fd, name, data, mode, owner)

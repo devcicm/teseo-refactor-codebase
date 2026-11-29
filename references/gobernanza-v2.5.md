@@ -85,9 +85,16 @@ Intent `WRITE`:
   "stepId": "STEP-001",
   "target": "src/modulo.py",
   "expectedBeforeSha256": "HASH-REAL-ANTES",
-  "expectedAfterSha256": "HASH-REAL-DESPUES"
+  "expectedAfterSha256": "HASH-REAL-DESPUES",
+  "dependsOn": ["RUN-OTRO/STEP-007"]
 }
 ```
+
+`dependsOn` es opcional y ordena pasos entre agentes que comparten un
+`stateDir`. Cada entrada es `runId/stepId` y tiene que figurar como
+`COMMITTED` en el ledger; si falta alguna, el `WRITE` responde
+`DEPENDENCY_NOT_MET:...` sin tocar nada. `RECOVER` no está sujeto a
+dependencias.
 
 Uso condicionado al contrato confiable:
 

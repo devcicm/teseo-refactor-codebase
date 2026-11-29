@@ -115,3 +115,4 @@ Tratamiento, un commit por punto:
 | Hallazgo | Tratamiento | Verificación |
 |---|---|---|
 | Lock atado al ledger | Segundo lock sobre el directorio git del worktree | `test_two_coordinators_cannot_lose_a_write`, `test_critical_section_is_bound_to_the_worktree` |
+| Sin orden entre agentes que comparten ledger | Campo de intent opcional `dependsOn` (`runId/stepId`): el `WRITE` no procede hasta que esos pasos consten como `COMMITTED` | `test_step_waits_for_declared_predecessors`, `test_step_dependencies_are_validated_and_never_hold_back_recovery` |
