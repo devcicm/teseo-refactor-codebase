@@ -328,6 +328,53 @@ class RunnerTest(unittest.TestCase):
             self.write()
         self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
 
+    def test_ledger_rows_are_chained(self):
+        applied = self.write()
+        recovered = self.write(recover=True)
+        rows = runner.read_ledger(self.state)[0]
+        self.assertEqual([row['op'] for row in rows], ['PREPARED', 'COMMITTED', 'RECOVER'])
+        self.assertNotIn('prev', rows[0])
+        for previous, row in zip(rows, rows[1:]):
+            self.assertEqual(row['prev'], previous['hash'])
+        # The head is the last row written: COMMITTED after the write, RECOVER after the recovery.
+        self.assertEqual((applied['ledgerHead'], recovered['ledgerHead']), (rows[1]['hash'], rows[2]['hash']))
+        self.assertEqual(recovered['ledgerHead'], runner.read_ledger(self.state)[2])
+
+    def test_rewritten_ledger_row_is_blocked(self):
+        self.write()
+        ledger = self.state / 'ledger.jsonl'
+        lines = ledger.read_bytes().split(b'\n')
+        forged = json.loads(lines[0])
+        forged['target'] = 'src/other.txt'  # same bytes otherwise, a different story
+        lines[0] = json.dumps(forged, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        ledger.write_bytes(b'\n'.join(lines))
+        with self.assertRaisesRegex(Blocked, 'LEDGER_TAMPERED:0'):
+            self.write(recover=True)
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'after')  # nothing was touched
+
+    def test_removed_ledger_row_is_blocked(self):
+        self.write()
+        self.write(recover=True)
+        self.make_intent('src/one.txt', step='S2')
+        self.write()
+        ledger = self.state / 'ledger.jsonl'
+        lines = [line for line in ledger.read_bytes().split(b'\n') if line]
+        del lines[1]  # the COMMITTED row of the first step disappears
+        ledger.write_bytes(b'\n'.join(lines) + b'\n')
+        with self.assertRaisesRegex(Blocked, 'LEDGER_CHAIN_BROKEN:1'):
+            self.write(recover=True)
+
+    def test_rows_older_than_the_chain_are_reported(self):
+        # Ledgers written before chaining existed stay readable, and the chain starts after them.
+        legacy = {'runId': 'RUN-OLD', 'stepId': 'S0', 'op': 'COMMITTED', 'target': 'src/one.txt'}
+        (self.state / 'ledger.jsonl').write_text(json.dumps(legacy) + '\n')
+        result = self.write()
+        self.assertEqual(result['status'], 'APPLIED')
+        self.assertEqual(result['warnings'], ['LEDGER_UNCHAINED_ROWS:1'])
+        rows = runner.read_ledger(self.state)[0]
+        self.assertNotIn('hash', rows[0])
+        self.assertNotIn('prev', rows[1])
+
     def test_unsupported_host_is_blocked(self):
         with mock.patch.object(runner, 'fcntl', None):
             with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):

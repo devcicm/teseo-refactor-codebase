@@ -182,16 +182,29 @@ def write_atomic(fd, name, data, mode=None, owner=None):
         raise
 
 
+def row_digest(row):
+    """SHA-256 of a row without its own hash: what the next row's prev points at."""
+    body = {k: v for k, v in row.items() if k != 'hash'}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+def encode_row(row):
+    return (json.dumps(row, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+
+
 def read_ledger(state):
-    """Return (rows, warnings). A torn final line is truncated and reported, not fatal.
+    """Return (rows, warnings, head) after verifying the hash chain.
 
     Only the last line of a file that does not end in a newline can be torn
-    (crash mid-append). Dropping it always falls on the safe side: the step
-    looks unstarted or interrupted and the operator re-runs RECOVER.
+    (crash mid-append); it is trimmed and reported. Every row this runner writes
+    carries the digest of the row before it, so a rewritten, removed or reordered
+    line in the middle is LEDGER_TAMPERED or LEDGER_CHAIN_BROKEN. A truncated
+    tail is NOT detectable here: checkpoint the returned head outside the ledger.
     """
     p = state / 'ledger.jsonl'
     if not p.exists():
-        return [], []
+        return [], [], None
     if p.is_symlink():
         raise Blocked('LEDGER_SYMLINK')
     raw = p.read_bytes()
@@ -199,6 +212,8 @@ def read_ledger(state):
     rows = []
     warnings = []
     torn_at = None
+    head = None
+    unchained = 0
     for index, line in enumerate(lines):
         if not line.strip():
             continue
@@ -212,7 +227,20 @@ def read_ledger(state):
             raise Blocked('LEDGER_CORRUPT') from e
         if not isinstance(row, dict):
             raise Blocked('LEDGER_CORRUPT')
+        if 'hash' not in row:
+            # A row written before chaining existed; accepted only as a prefix.
+            if head is not None:
+                raise Blocked(f'LEDGER_CHAIN_BROKEN:{index}')
+            unchained += 1
+        else:
+            if line + b'\n' != encode_row(row) or row.get('hash') != row_digest(row):
+                raise Blocked(f'LEDGER_TAMPERED:{index}')
+            if row.get('prev') != head:
+                raise Blocked(f'LEDGER_CHAIN_BROKEN:{index}')
+            head = row['hash']
         rows.append(row)
+    if unchained:
+        warnings.append(f'LEDGER_UNCHAINED_ROWS:{unchained}')
     if torn_at is not None:
         # Must be dropped now, under the caller's lock: a later append would
         # otherwise glue a valid row onto the broken line.
@@ -222,17 +250,22 @@ def read_ledger(state):
             os.fsync(fd)
         finally:
             os.close(fd)
-    return rows, warnings
+    return rows, warnings, head
 
 
-def append_ledger(state, row):
+def append_ledger(state, row, prev=None):
+    """Append one row chained to prev; return the new head of the ledger."""
+    if prev is not None:
+        row = {**row, 'prev': prev}
+    row = {**row, 'hash': row_digest(row)}
     p = state / 'ledger.jsonl'
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
-        os.write(fd, (json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n').encode('utf-8'))
+        os.write(fd, encode_row(row))
         os.fsync(fd)
     finally:
         os.close(fd)
+    return row['hash']
 
 
 def acquire_lock(state):
@@ -281,7 +314,7 @@ def run(contract_path, intent_path, content_path=None, recover=False):
         # Identity and allowed paths are checked under the local runner lock.
         # El guard valida explicitamente compatibilidad v2.4/v2.5.
         check_contract(c, 'preflight', target)
-        ledger, warnings = read_ledger(state)
+        ledger, warnings, head = read_ledger(state)
         run_id = c['runId']
         step = intent['stepId']
         mine = [r for r in ledger if r.get('runId') == run_id and r.get('stepId') == step]
@@ -299,7 +332,7 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             if old['target'] != target:
                 raise Blocked('RECOVERY_TARGET_MISMATCH')
             if recovered:
-                return {'status': 'ALREADY_RECOVERED', 'stepId': step}
+                return {'status': 'ALREADY_RECOVERED', 'stepId': step, 'ledgerHead': head}
         elif previous:
             # A recovered step is closed: the ledger says COMMITTED, but the file
             # is back at its before-image, so it must never report ALREADY_APPLIED.
@@ -310,7 +343,7 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             if (len(previous) == 1 and len(committed) == 1
                     and previous[0].get('expectedAfter') == intent.get('expectedAfterSha256')
                     and previous[0]['target'] == target):
-                return {'status': 'ALREADY_APPLIED', 'stepId': step}
+                return {'status': 'ALREADY_APPLIED', 'stepId': step, 'ledgerHead': head}
             raise Blocked('DUPLICATE_STEP_DIFFERENT_INTENT')
         try:
             fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
@@ -326,9 +359,9 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             if recover and actual == old['expectedBefore']:
                 # Crash between PREPARED and the replacement: the file was never
                 # changed. Close the step instead of leaving it interrupted forever.
-                append_ledger(state, recover_row(run_id, step, old, target, baseline,
-                                                 old['expectedBefore'], noop=True))
-                result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step}
+                head = append_ledger(state, recover_row(run_id, step, old, target, baseline,
+                                                        old['expectedBefore'], noop=True), head)
+                result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step, 'ledgerHead': head}
                 if warnings:
                     result['warnings'] = warnings
                 return result
@@ -377,12 +410,12 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                     except OSError:
                         pass
                     raise
-                append_ledger(state, {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
-                                      'target': target, 'expectedBefore': expected,
-                                      'expectedAfter': sha(data), 'backupName': backup_name,
-                                      'segment': c['scope'].get('segment'),
-                                      'mode': mode, 'uid': uid, 'gid': gid,
-                                      'baselineCommit': baseline, 'timestamp': now()})
+                head = append_ledger(state, {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
+                                             'target': target, 'expectedBefore': expected,
+                                             'expectedAfter': sha(data), 'backupName': backup_name,
+                                             'segment': c['scope'].get('segment'),
+                                             'mode': mode, 'uid': uid, 'gid': gid,
+                                             'baselineCommit': baseline, 'timestamp': now()}, head)
             write_atomic(fd, name, data, mode, owner)
             written, written_mode, _, _ = read_regular(fd, name, limit)
             if sha(written) != sha(data):
@@ -398,9 +431,9 @@ def run(contract_path, intent_path, content_path=None, recover=False):
                'mode': mode, 'timestamp': now()}
         if not recover:
             row['backupName'] = backup_name
-        append_ledger(state, row)
+        head = append_ledger(state, row, head)
         result = {'status': 'RECOVERED' if recover else 'APPLIED', 'stepId': step,
-                  'target': target, 'sha256': sha(data)}
+                  'target': target, 'sha256': sha(data), 'ledgerHead': head}
         if recreating:
             result['recreated'] = True
         if warnings:

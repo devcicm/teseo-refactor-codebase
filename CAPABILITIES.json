@@ -82,6 +82,15 @@
       ]
     },
     {
+      "id": "LEDGER_CHAIN",
+      "status": "TESTED_SCOPE",
+      "claim": "Filas del ledger encadenadas por SHA-256: detectan reescritura, borrado o reorden internos. No un truncamiento por el final: fijar ledgerHead fuera",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
       "id": "ARCHITECTURE_AS_IS",
       "status": "DOCUMENTED_PROCEDURE",
       "claim": "El agente reconstruye diagramas; no hay generador automatico universal",

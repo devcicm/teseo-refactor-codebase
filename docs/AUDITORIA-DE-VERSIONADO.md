@@ -77,8 +77,7 @@ está reproducido, no inferido por lectura.
 | "ZIP determinista" | Reproducible entre Linux py3.10 y py3.12; distinto en Windows | Limitación declarada | `README.md` |
 
 Pendiente de decisión del titular, no corregido aquí: la autorización cubre
-alcance y caducidad pero no el contenido de cada paso; el ledger no está
-encadenado criptográficamente.
+alcance y caducidad pero no el contenido de cada paso.
 
 Decidido por el titular el 2026-11-28: licencia **MIT** (`LICENSE`, incluida en
 el paquete distribuido) y candidato `2.5.0-rc.2`, que sustituye a `rc.1`.
@@ -94,3 +93,4 @@ test de regresión:
 | macOS declarado como host soportado sin haberse ejecutado | Job de CI en matriz `ubuntu-latest` + `macos-latest` | CI real: 61/61 en `macos-26-arm64` |
 | `RECOVER` no recreaba un objetivo borrado pese a haber respaldo válido | Lo recrea sólo con respaldo válido y modo registrado en el ledger; nunca se adivinan metadatos y un `WRITE` sigue sin crear archivos | `test_recover_recreates_a_deleted_target`, `test_recover_of_deleted_target_never_guesses_metadata` |
 | Límite de 2 MB por archivo, fijo y sin declarar | Campo de contrato opcional `maxContentBytes`, con techo de 64 MiB para que un contrato malformado no produzca lecturas sin límite | `test_content_limit_comes_from_the_contract`, `test_content_limit_is_bounded` |
+| Ledger JSONL sin autenticar: una fila editada no dejaba rastro | Cada fila encadena el SHA-256 de la anterior; reescritura o borrado interno es `BLOCKED`. Un truncamiento final requiere fijar `ledgerHead` fuera | `test_ledger_rows_are_chained`, `test_rewritten_ledger_row_is_blocked`, `test_removed_ledger_row_is_blocked` |

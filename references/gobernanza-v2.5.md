@@ -117,6 +117,9 @@ Reglas del ledger que el operador debe conocer:
 - Una última línea truncada del ledger (crash a mitad de `append`) se recorta y
   se avisa con `LEDGER_TORN_TAIL_IGNORED`; una línea corrupta en medio es
   `LEDGER_CORRUPT`.
+- Una fila del ledger reescrita es `LEDGER_TAMPERED:n` y una fila que ya no
+  encaja con la anterior, `LEDGER_CHAIN_BROKEN:n`. Ninguna de las dos
+  decontinúa: no se toca ningún archivo.
 - Contrato o intent malformados, tipos inesperados, `approved` distinto de
   `true` o `authorizedOperations` que no sea lista: `BLOCKED`, nunca traceback.
 
@@ -141,9 +144,14 @@ ISSUED -> DISCOVERY -> BASELINED -> AUTHORIZED
 ```
 
 Cada reanudación revalida identidad Git, ruta, rama, HEAD, fecha y alcance.
-Checkpoint/ledger fuera del worktree, pero el JSONL por sí solo no es un
-almacenamiento inmutable o criptográficamente autenticado. Un coordinador
-exclusivo debe protegerlo y resolver multiagente / CAS entre procesos y hosts.
+Checkpoint/ledger fuera del worktree. Cada fila del ledger lleva el SHA-256 de
+la anterior: una fila reescrita, borrada o reordenada en medio se detecta en la
+siguiente lectura (`LEDGER_TAMPERED`, `LEDGER_CHAIN_BROKEN`). Un truncamiento
+por el final **no** es detectable desde dentro de la cadena: cada resultado
+devuelve `ledgerHead` para que el coordinador lo fije fuera. Las filas
+anteriores al encadenado se admiten sólo como prefijo y se avisan con
+`LEDGER_UNCHAINED_ROWS:n`. Un coordinador exclusivo debe proteger el directorio
+de control y resolver multiagente / CAS entre procesos y hosts.
 
 ## 4. Limitaciones abiertas y restricciones de v2.5
 
