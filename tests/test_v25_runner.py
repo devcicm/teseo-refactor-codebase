@@ -1,90 +1,274 @@
 """Atomic write, idempotency and restore tests in disposable worktrees."""
-from datetime import datetime,timezone,timedelta
+from contextlib import redirect_stderr
+from datetime import datetime, timedelta, timezone
+import io
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import teseo_runner as runner
-from git_guard import identity,Blocked
+from git_guard import Blocked, identity
 
-def git(root,*args):
-    return subprocess.run(['/usr/bin/git','-C',str(root),*args],capture_output=True,text=True,check=True).stdout.strip()
+# The runner needs POSIX primitives and the same fixed git binary as the guard.
+POSIX_RUNNER = os.name == 'posix' and Path('/usr/bin/git').is_file()
+SH_OLD = b'#!/bin/sh\necho hi\n'
+SH_NEW = b'#!/bin/sh\necho bye\n'
 
+
+def git(root, *args):
+    return subprocess.run(['/usr/bin/git', '-C', str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+@unittest.skipUnless(POSIX_RUNNER, 'teseo_runner needs POSIX and /usr/bin/git')
 class RunnerTest(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.base=Path(self.temp.name)
-        self.orig=self.base/'original';self.orig.mkdir()
-        git(self.orig,'init','-q');git(self.orig,'config','user.email','test@example.invalid');git(self.orig,'config','user.name','Fixture')
-        (self.orig/'src').mkdir();(self.orig/'src'/'one.txt').write_text('before')
-        (self.orig/'outside.txt').write_text('leave')
-        git(self.orig,'add','.');git(self.orig,'commit','-qm','baseline')
-        self.ref=self.base/'refactor'
-        git(self.orig,'worktree','add','-q','-b','feat/teseo',str(self.ref))
-        i=identity(self.ref)
-        self.state=self.base/'control';self.state.mkdir(mode=0o700)
-        c={'protocol':'teseo-v2.5','runId':'RUN-TEST','approved':True,
-           'expiresAt':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
-           'stateDir':str(self.state),'authorizedOperations':['WRITE','RECOVER'],
-           'repository':{'refactorWorktree':i['worktree'],'gitDir':i['gitDir'],
-                         'gitCommonDir':i['gitCommonDir'],'expectedBranch':i['branch'],
-                         'lastVerifiedCommit':i['HEAD'],'baselineCommit':i['HEAD']},
-           'scope':{'segment':'SEG-1','allowedPaths':['src/*.txt']}}
-        self.contract=self.base/'run.json';self.contract.write_text(json.dumps(c));self.contract.chmod(0o600)
-        self.intent=self.base/'intent.json';self.content=self.base/'payload.txt'
-        self.content.write_text('after')
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.orig = self.base / 'original'
+        self.orig.mkdir()
+        git(self.orig, 'init', '-q')
+        git(self.orig, 'config', 'user.email', 'test@example.invalid')
+        git(self.orig, 'config', 'user.name', 'Fixture')
+        (self.orig / 'src').mkdir()
+        (self.orig / 'src' / 'one.txt').write_text('before')
+        (self.orig / 'src' / 'run.sh').write_bytes(SH_OLD)
+        os.chmod(self.orig / 'src' / 'run.sh', 0o755)
+        (self.orig / 'src' / 'ro.cfg').write_bytes(b'x=1\n')
+        os.chmod(self.orig / 'src' / 'ro.cfg', 0o444)
+        (self.orig / 'outside.txt').write_text('leave')
+        git(self.orig, 'add', '.')
+        git(self.orig, 'commit', '-qm', 'baseline')
+        self.ref = self.base / 'refactor'
+        git(self.orig, 'worktree', 'add', '-q', '-b', 'feat/teseo', str(self.ref))
+        i = identity(self.ref)
+        self.state = self.base / 'control'
+        self.state.mkdir(mode=0o700)
+        self.contract = {'protocol': 'teseo-v2.5', 'runId': 'RUN-TEST', 'approved': True,
+                         'expiresAt': (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                         'stateDir': str(self.state), 'authorizedOperations': ['WRITE', 'RECOVER'],
+                         'repository': {'refactorWorktree': i['worktree'], 'gitDir': i['gitDir'],
+                                        'gitCommonDir': i['gitCommonDir'], 'expectedBranch': i['branch'],
+                                        'lastVerifiedCommit': i['HEAD'], 'baselineCommit': i['HEAD']},
+                         'scope': {'segment': 'SEG-1', 'allowedPaths': ['src/*.txt', 'src/*.sh', 'src/*.cfg']}}
+        self.contract_path = self.base / 'run.json'
+        self.write_contract(self.contract)
+        self.intent = self.base / 'intent.json'
+        self.content = self.base / 'payload.txt'
         self.make_intent('src/one.txt')
-    def make_intent(self,target):
-        self.intent.write_text(json.dumps({'runId':'RUN-TEST','stepId':'S1','target':target,
-                   'expectedBeforeSha256':runner.sha(b'before'),
-                   'expectedAfterSha256':runner.sha(b'after')}))
-    def test_write_repeat_and_recover(self):
-        self.assertEqual(runner.run(self.contract,self.intent,self.content)['status'],'APPLIED')
-        self.assertEqual((self.ref/'src/one.txt').read_text(),'after')
-        self.assertEqual((self.orig/'src/one.txt').read_text(),'before')
-        self.assertEqual(runner.run(self.contract,self.intent,self.content)['status'],'ALREADY_APPLIED')
-        self.assertEqual(runner.run(self.contract,self.intent,recover=True)['status'],'RECOVERED')
-        self.assertEqual((self.ref/'src/one.txt').read_text(),'before')
-        self.assertEqual(runner.run(self.contract,self.intent,recover=True)['status'],'ALREADY_RECOVERED')
-    def test_reject_nested_path_overmatching_glob(self):
-        (self.ref/'src'/'secret').mkdir()
-        self.make_intent('src/secret/one.txt')
-        with self.assertRaises(Blocked):runner.run(self.contract,self.intent,self.content)
-    def test_reject_modified_target(self):
-        (self.ref/'src/one.txt').write_text('changed by stranger')
-        with self.assertRaisesRegex(Blocked,'SOURCE_CONTENT_DRIFT'):
-            runner.run(self.contract,self.intent,self.content)
-    def test_reject_expired_approval(self):
-        c=json.loads(self.contract.read_text());c['expiresAt']='2020-01-01T00:00:00Z';self.contract.write_text(json.dumps(c))
-        with self.assertRaisesRegex(Blocked,'EXPIRED_APPROVAL'):runner.run(self.contract,self.intent,self.content)
-    def test_reject_unexpected_head(self):
-        c=json.loads(self.contract.read_text());c['repository']['lastVerifiedCommit']='0'*40;self.contract.write_text(json.dumps(c))
-        with self.assertRaisesRegex(Blocked,'HEAD_DRIFT'):runner.run(self.contract,self.intent,self.content)
-    def test_recovery_rejects_unexpected_after_image(self):
-        runner.run(self.contract,self.intent,self.content)
-        (self.ref/'src/one.txt').write_text('different')
-        with self.assertRaisesRegex(Blocked,'SOURCE_CONTENT_DRIFT'):
-            runner.run(self.contract,self.intent,recover=True)
-    def test_crash_after_prepared_can_recover(self):
-        before=b'before';after=b'after';back='before-test.fixture'
-        (self.state/back).write_bytes(before)
-        runner.append_ledger(self.state,{'runId':'RUN-TEST','stepId':'S1',
-           'op':'PREPARED','target':'src/one.txt',
-           'expectedBefore':runner.sha(before),'expectedAfter':runner.sha(after),
-           'backupName':back})
-        (self.ref/'src/one.txt').write_bytes(after)
-        with self.assertRaisesRegex(Blocked,'INTERRUPTED_STEP_REQUIRES_RECOVERY'):
-            runner.run(self.contract,self.intent,self.content)
-        self.assertEqual(runner.run(self.contract,self.intent,recover=True)['status'],'RECOVERED')
-        self.assertEqual((self.ref/'src/one.txt').read_bytes(),before)
-    def test_reject_shared_control_in_mutable_tree(self):
-        c=json.loads(self.contract.read_text());c['stateDir']=str(self.ref/'state')
-        (self.ref/'state').mkdir();self.contract.write_text(json.dumps(c))
-        with self.assertRaisesRegex(Blocked,'STATE_INSIDE_MUTABLE_WORKTREE'):
-            runner.run(self.contract,self.intent,self.content)
 
-if __name__=='__main__':unittest.main()
+    def write_contract(self, contract):
+        self.contract_path.write_text(json.dumps(contract))
+        self.contract_path.chmod(0o600)
+
+    def patch_contract(self, **changes):
+        self.write_contract({**self.contract, **changes})
+
+    def make_intent(self, target, step='S1', before=b'before', after=b'after'):
+        self.intent.write_text(json.dumps({'runId': 'RUN-TEST', 'stepId': step, 'target': target,
+                                           'expectedBeforeSha256': runner.sha(before),
+                                           'expectedAfterSha256': runner.sha(after)}))
+        self.content.write_bytes(after)
+
+    def write(self, recover=False):
+        return runner.run(self.contract_path, self.intent, self.content, recover=recover)
+
+    def ops(self):
+        return [f"{row['stepId']}:{row['op']}" for row in runner.read_ledger(self.state)[0]]
+
+    def assert_cli_blocked(self, operation):
+        argv = ['teseo_runner.py', operation, '--contract', str(self.contract_path), '--intent', str(self.intent)]
+        if operation == 'write':
+            argv += ['--content-file', str(self.content)]
+        err = io.StringIO()
+        with mock.patch.object(sys, 'argv', argv), redirect_stderr(err):
+            code = runner.main()
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(json.loads(err.getvalue())['status'], 'BLOCKED', err.getvalue())
+
+    def test_write_repeat_and_recover(self):
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_text(), 'after')
+        self.assertEqual((self.orig / 'src' / 'one.txt').read_text(), 'before')
+        self.assertEqual(self.write()['status'], 'ALREADY_APPLIED')
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_text(), 'before')
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_RECOVERED')
+
+    def test_write_keeps_file_mode_and_recover_restores_it(self):
+        # A refactor must not turn an executable into a private 0600 file, and
+        # RECOVER must hand back the original metadata, not only the bytes.
+        self.make_intent('src/run.sh', before=SH_OLD, after=SH_NEW)
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual((self.ref / 'src' / 'run.sh').read_bytes(), SH_NEW)
+        self.assertEqual(mode_of(self.ref / 'src' / 'run.sh'), 0o755)
+        self.assertEqual(git(self.ref, 'diff', '--summary'), '')
+        self.assertEqual(runner.read_ledger(self.state)[0][0]['mode'], 0o755)
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.assertEqual((self.ref / 'src' / 'run.sh').read_bytes(), SH_OLD)
+        self.assertEqual(mode_of(self.ref / 'src' / 'run.sh'), 0o755)
+        self.assertEqual(git(self.ref, 'diff', '--summary'), '')
+        # Git tracks only the exec bit, so a read-only file reaches the worktree
+        # as 0644; the bits the runner must keep are the ones actually on disk.
+        os.chmod(self.ref / 'src' / 'ro.cfg', 0o444)
+        self.make_intent('src/ro.cfg', step='S2', before=b'x=1\n', after=b'x=2\n')
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual(mode_of(self.ref / 'src' / 'ro.cfg'), 0o444)
+
+    def test_reject_nested_path_overmatching_glob(self):
+        (self.ref / 'src' / 'secret').mkdir()
+        self.make_intent('src/secret/one.txt')
+        with self.assertRaises(Blocked):
+            self.write()
+
+    def test_reject_modified_target(self):
+        (self.ref / 'src' / 'one.txt').write_text('changed by stranger')
+        with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
+            self.write()
+
+    def test_reject_expired_approval(self):
+        self.patch_contract(expiresAt='2020-01-01T00:00:00Z')
+        with self.assertRaisesRegex(Blocked, 'EXPIRED_APPROVAL'):
+            self.write()
+
+    def test_reject_unexpected_head(self):
+        self.patch_contract(repository={**self.contract['repository'], 'lastVerifiedCommit': '0' * 40})
+        with self.assertRaisesRegex(Blocked, 'HEAD_DRIFT'):
+            self.write()
+
+    def test_recovery_rejects_unexpected_after_image(self):
+        self.write()
+        (self.ref / 'src' / 'one.txt').write_text('different')
+        with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
+            self.write(recover=True)
+
+    def test_crash_after_prepared_can_recover(self):
+        before = b'before'
+        after = b'after'
+        back = 'before-' + 'f' * 32  # the only shape the runner accepts for a backup name
+        (self.state / back).write_bytes(before)
+        runner.append_ledger(self.state, {'runId': 'RUN-TEST', 'stepId': 'S1',
+                                          'op': 'PREPARED', 'target': 'src/one.txt',
+                                          'expectedBefore': runner.sha(before), 'expectedAfter': runner.sha(after),
+                                          'backupName': back})
+        (self.ref / 'src' / 'one.txt').write_bytes(after)
+        with self.assertRaisesRegex(Blocked, 'INTERRUPTED_STEP_REQUIRES_RECOVERY'):
+            self.write()
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), before)
+
+    def test_reject_shared_control_in_mutable_tree(self):
+        (self.ref / 'state').mkdir()
+        self.patch_contract(stateDir=str(self.ref / 'state'))
+        with self.assertRaisesRegex(Blocked, 'STATE_INSIDE_MUTABLE_WORKTREE'):
+            self.write()
+
+    def test_write_after_recover_is_rejected(self):
+        # The ledger says COMMITTED but the file is back at its before-image:
+        # answering ALREADY_APPLIED would report an apply that is not on disk.
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        with self.assertRaisesRegex(Blocked, 'STEP_ALREADY_RECOVERED'):
+            self.write()
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_RECOVERED')
+        # The same change can be applied again under a new step id.
+        self.make_intent('src/one.txt', step='S2')
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'after')
+
+    def test_interrupted_before_replace_closes_the_step(self):
+        # PREPARED was recorded, the process died before the replacement: the
+        # file is still at baseline. The step must close, not stay interrupted forever.
+        (self.state / ('before-' + 'e' * 32)).write_bytes(b'before')
+        runner.append_ledger(self.state, {'runId': 'RUN-TEST', 'stepId': 'S1',
+                                          'op': 'PREPARED', 'target': 'src/one.txt',
+                                          'expectedBefore': runner.sha(b'before'),
+                                          'expectedAfter': runner.sha(b'after'),
+                                          'backupName': 'before-' + 'e' * 32})
+        with self.assertRaisesRegex(Blocked, 'INTERRUPTED_STEP_REQUIRES_RECOVERY'):
+            self.write()
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_AT_BASELINE')
+        with self.assertRaisesRegex(Blocked, 'STEP_ALREADY_RECOVERED'):
+            self.write()
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_RECOVERED')
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+        self.assertEqual(self.ops(), ['S1:PREPARED', 'S1:RECOVER'])
+
+    def test_malformed_inputs_exit_as_blocked_json(self):
+        # pruebas-adversariales: "contrato ausente o malformado -> BLOCKED".
+        cases = {'repository is a list': {'repository': []}, 'scope is a list': {'scope': []},
+                 'approved is the text "false"': {'approved': 'false'}, 'approved is 1': {'approved': 1},
+                 'authorizedOperations is text': {'authorizedOperations': 'WRITE'},
+                 'stateDir is absent': {'stateDir': None}, 'contract is a list': []}
+        for label, contract in cases.items():
+            with self.subTest(label):
+                self.write_contract({**self.contract, **contract} if isinstance(contract, dict) else contract)
+                self.assert_cli_blocked('write')
+        self.write_contract(self.contract)
+        self.intent.write_text('[]')
+        with self.subTest('intent is a list'):
+            self.assert_cli_blocked('write')
+        self.intent.write_text('{not json')
+        with self.subTest('intent is not JSON'):
+            self.assert_cli_blocked('write')
+
+    def test_authorization_requires_list_membership(self):
+        self.assertEqual(self.write()['status'], 'APPLIED')
+        # "UNAUTHORIZED_RECOVER" contains the word RECOVER: not an authorization.
+        self.patch_contract(authorizedOperations='UNAUTHORIZED_RECOVER')
+        with self.assertRaisesRegex(Blocked, 'OPERATION_NOT_AUTHORIZED'):
+            self.write(recover=True)
+
+    def test_torn_ledger_tail_is_dropped_and_reported(self):
+        ledger = self.state / 'ledger.jsonl'
+        torn = '{"runId": "RUN-TEST", "stepId": "S9", "op": "COMMITTED", "target": "src/o'
+        ledger.write_text(torn)  # crash mid-append: no trailing newline
+        result = self.write()
+        self.assertEqual(result['status'], 'APPLIED')
+        self.assertEqual(result['warnings'], ['LEDGER_TORN_TAIL_IGNORED'])
+        self.assertEqual(self.ops(), ['S1:PREPARED', 'S1:COMMITTED'])  # nothing glued onto the torn line
+        ledger.write_text(torn + '\n' + json.dumps({'runId': 'RUN-TEST', 'stepId': 'S8', 'op': 'RECOVER'}) + '\n')
+        self.make_intent('src/one.txt', step='S2')
+        with self.assertRaisesRegex(Blocked, 'LEDGER_CORRUPT'):
+            self.write()
+
+    def test_lock_timeout_is_blocked(self):
+        (self.state / 'lock').touch()
+        holder = subprocess.Popen(
+            [sys.executable, '-c', 'import fcntl,sys,time;f=open(sys.argv[1],"a+");'
+             'fcntl.flock(f,fcntl.LOCK_EX);print("held",flush=True);time.sleep(10)', str(self.state / 'lock')],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'held')
+            original = runner.LOCK_TIMEOUT
+            runner.LOCK_TIMEOUT = 0.3
+            try:
+                with self.assertRaisesRegex(Blocked, 'LOCK_TIMEOUT'):
+                    self.write()
+            finally:
+                runner.LOCK_TIMEOUT = original
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_unsupported_host_is_blocked(self):
+        with mock.patch.object(runner, 'fcntl', None):
+            with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):
+                self.write()
+
+
+if __name__ == '__main__':
+    unittest.main()

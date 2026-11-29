@@ -20,9 +20,10 @@
     {
       "id": "DISCOVERY_STATIC",
       "status": "TESTED_SCOPE",
-      "claim": "Inspeccion estatica acotada de archivos y patrones; hallazgos candidatos",
+      "claim": "Inspeccion estatica acotada de archivos y patrones; hallazgos candidatos. En Windows lee con comprobaciones de ruta y lo declara en confinement/limitations",
       "evidence": [
         "scripts/discover.py",
+        "scripts/path_policy.py",
         "tests/test_v25_adversarial.py"
       ]
     },
@@ -31,13 +32,23 @@
       "status": "IMPLEMENTED_LIMITED",
       "claim": "Inventario pasivo de artefactos observables; no verifica runtimes ejecutandolos",
       "evidence": [
-        "scripts/environment_probe.py"
+        "scripts/environment_probe.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "PATH_POLICY",
+      "status": "TESTED_SCOPE",
+      "claim": "Matcher por componentes memoizado; rechaza rutas no canonicas, '..' y .git en cualquier mayuscula. La escritura confinada solo existe en POSIX",
+      "evidence": [
+        "scripts/path_policy.py",
+        "tests/test_v25_adversarial.py"
       ]
     },
     {
       "id": "GIT_GUARD",
       "status": "TESTED_SCOPE",
-      "claim": "Detecta ciertas derivas Git; no bloquea todas las escrituras del proceso",
+      "claim": "Detecta ciertas derivas Git sin ejecutar fsmonitor, hooks ni filtros del repo; no inspecciona submodulos ni bloquea escrituras ajenas",
       "evidence": [
         "scripts/git_guard.py",
         "tests/test_git_guard.py"
@@ -46,7 +57,7 @@
     {
       "id": "ATOMIC_FILE_WRITE",
       "status": "TESTED_SCOPE",
-      "claim": "Sustitucion y recuperacion de un archivo regular existente bajo precondiciones, no estado externo",
+      "claim": "Sustitucion y recuperacion de un archivo regular existente conservando modo y dueno; no estado externo, xattrs ni ACL",
       "evidence": [
         "scripts/teseo_runner.py",
         "tests/test_v25_runner.py"
@@ -55,9 +66,18 @@
     {
       "id": "INVARIANT_VERIFIER",
       "status": "TESTED_SCOPE",
-      "claim": "Compara invariantes suministrados; no demuestra equivalencia completa",
+      "claim": "Cinco comparadores; exact es estricto por tipo JSON. normalized y schema de paridad.md NO estan implementados",
       "evidence": [
         "scripts/verify_invariants.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "EVIDENCE_GRAPH",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida estructura y enlaces declarados; un nodo sin enlaces deja el grafo en PARTIAL. No prueba causalidad",
+      "evidence": [
+        "scripts/evidence_graph.py",
         "tests/test_v25_evidence.py"
       ]
     },
@@ -80,6 +100,15 @@
       ]
     },
     {
+      "id": "LEGACY_PROBE_COMPAT",
+      "status": "IMPLEMENTED_LIMITED",
+      "claim": "runtime_probe.py es pasivo por defecto; --node lanza node desde el PATH solo si se pide",
+      "evidence": [
+        "scripts/runtime_probe.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
       "id": "OS_SANDBOX",
       "status": "NOT_IMPLEMENTED",
       "claim": "El paquete no suministra sandbox OS ni control de principal separado",
@@ -91,6 +120,31 @@
       "id": "EXTERNAL_STATE_RECOVERY",
       "status": "NOT_IMPLEMENTED",
       "claim": "No restaura bases de datos, servicios ni transacciones externas",
+      "evidence": [
+        "references/gobernanza-v2.5.md"
+      ]
+    },
+    {
+      "id": "NON_POSIX_RUNNER_HOST",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "teseo_runner.py y git_guard.py necesitan host POSIX y /usr/bin/git; en otros hosts responden BLOCKED (WSL sirve en Windows)",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "RECOVER_DELETED_TARGET",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "RECOVER no recrea un objetivo borrado aunque exista el respaldo valido",
+      "evidence": [
+        "references/gobernanza-v2.5.md"
+      ]
+    },
+    {
+      "id": "INTENT_APPROVAL",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "El contrato autoriza alcance y caducidad, no el contenido de cada paso; el hash posterior lo declara el propio agente",
       "evidence": [
         "references/gobernanza-v2.5.md"
       ]

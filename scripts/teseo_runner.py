@@ -9,183 +9,405 @@ uncoordinated processes can modify the worktree. No arbitrary shell execution.
 from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
-import fcntl
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
+import subprocess
 import sys
+import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import check_contract, Blocked
 from path_policy import authorized, open_parent_confined, Denied
 
+try:
+    import fcntl
+except ImportError:
+    # Windows and other non-POSIX hosts: load_contract refuses explicitly
+    # instead of letting the import fail.
+    fcntl = None
+
 MAX_CONTENT = 2_000_000
+LOCK_TIMEOUT = 30  # seconds; a stuck holder must surface, not hang the caller
+BACKUP_NAME = re.compile(r'before-[0-9a-f]{32}')
+
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
+
 def utc(s):
-    if not isinstance(s,str): raise Blocked('MISSING_EXPIRY')
+    if not isinstance(s, str):
+        raise Blocked('MISSING_EXPIRY')
     try:
-        d=datetime.fromisoformat(s.replace('Z','+00:00'))
-        if d.tzinfo is None: raise ValueError('naive date')
+        d = datetime.fromisoformat(s.replace('Z', '+00:00'))
+        if d.tzinfo is None:
+            raise ValueError('naive date')
         return d.astimezone(timezone.utc)
     except ValueError as e:
         raise Blocked('INVALID_EXPIRY') from e
 
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
 def load_contract(p):
-    p=Path(p).absolute()
-    if p.is_symlink(): raise Blocked('CONTRACT_SYMLINK')
-    c=json.loads(p.read_text(encoding='utf-8'))
-    if c.get('protocol')!='teseo-v2.5': raise Blocked('WRONG_RUNNER_PROTOCOL')
-    if not c.get('runId') or not c.get('approved',False): raise Blocked('UNAPPROVED_RUN')
-    if utc(c.get('expiresAt'))<=datetime.now(timezone.utc): raise Blocked('EXPIRED_APPROVAL')
-    root=Path(c['repository']['refactorWorktree']).resolve()
-    state=Path(c['stateDir']).resolve()
-    if state==root or state.is_relative_to(root): raise Blocked('STATE_INSIDE_MUTABLE_WORKTREE')
-    if p==root or p.is_relative_to(root): raise Blocked('CONTRACT_INSIDE_MUTABLE_WORKTREE')
-    if state==p.parent and p.name in ('ledger.jsonl','lock'): raise Blocked('STATE_CONFLICT')
-    if not state.is_dir() or state.is_symlink(): raise Blocked('MISSING_TRUSTED_STATE_DIR')
+    if os.name != 'posix' or fcntl is None or not hasattr(os, 'O_NOFOLLOW'):
+        raise Blocked('UNSUPPORTED_PLATFORM: the runner needs a POSIX host')
+    p = Path(p).absolute()
+    if p.is_symlink():
+        raise Blocked('CONTRACT_SYMLINK')
+    try:
+        c = json.loads(p.read_text(encoding='utf-8'))
+    except ValueError as e:
+        raise Blocked('INVALID_CONTRACT_JSON') from e
+    # Every shape is validated before use: a malformed contract must be BLOCKED,
+    # never a traceback ("contrato malformado -> BLOCKED").
+    if not isinstance(c, dict):
+        raise Blocked('INVALID_CONTRACT')
+    if c.get('protocol') != 'teseo-v2.5':
+        raise Blocked('WRONG_RUNNER_PROTOCOL')
+    run_id = c.get('runId')
+    if not isinstance(run_id, str) or not run_id or c.get('approved') is not True:
+        raise Blocked('UNAPPROVED_RUN')
+    if utc(c.get('expiresAt')) <= datetime.now(timezone.utc):
+        raise Blocked('EXPIRED_APPROVAL')
+    repo = c.get('repository')
+    if not isinstance(repo, dict) or not isinstance(repo.get('refactorWorktree'), str) or not repo['refactorWorktree']:
+        raise Blocked('INVALID_REPOSITORY_IDENTITY')
+    scope = c.get('scope')
+    if not isinstance(scope, dict) or not isinstance(scope.get('allowedPaths'), list):
+        raise Blocked('INVALID_SCOPE')
+    if not isinstance(c.get('authorizedOperations'), list):
+        raise Blocked('OPERATION_NOT_AUTHORIZED')
+    if not isinstance(c.get('stateDir'), str) or not c['stateDir']:
+        raise Blocked('MISSING_TRUSTED_STATE_DIR')
+    root = Path(repo['refactorWorktree']).resolve()
+    state = Path(c['stateDir']).resolve()
+    if state == root or state.is_relative_to(root):
+        raise Blocked('STATE_INSIDE_MUTABLE_WORKTREE')
+    if p == root or p.is_relative_to(root):
+        raise Blocked('CONTRACT_INSIDE_MUTABLE_WORKTREE')
+    if state == p.parent and p.name in ('ledger.jsonl', 'lock'):
+        raise Blocked('STATE_CONFLICT')
+    if not state.is_dir() or state.is_symlink():
+        raise Blocked('MISSING_TRUSTED_STATE_DIR')
     # The tool cannot certify who controls these files; restrict ordinary
     # group/world writes, but real separation requires OS principals.
-    for path in (p,state):
-        if path.stat().st_mode & 0o022: raise Blocked('UNSAFE_CONTRACT_OR_STATE_PERMISSIONS')
+    for path in (p, state):
+        if path.stat().st_mode & 0o022:
+            raise Blocked('UNSAFE_CONTRACT_OR_STATE_PERMISSIONS')
     return c
 
-def read_regular(fd, name):
-    try: f=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
-    except FileNotFoundError: return None
-    try:
-        s=os.fstat(f)
-        if not stat.S_ISREG(s.st_mode) or s.st_size>MAX_CONTENT: raise Blocked('INVALID_TARGET_FILE')
-        chunks=[]; total=0
-        while True:
-            data=os.read(f,65536)
-            if not data: break
-            total+=len(data)
-            if total>MAX_CONTENT: raise Blocked('OVERSIZED_TARGET')
-            chunks.append(data)
-        return b''.join(chunks)
-    finally: os.close(f)
 
-def write_atomic(fd,name,data):
-    tmp='.teseo-'+secrets.token_hex(16)
-    f=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+def load_intent(path, run_id):
     try:
-        with os.fdopen(f,'wb',closefd=True) as stream:
-            stream.write(data); stream.flush(); os.fsync(stream.fileno())
+        intent = json.loads(Path(path).read_text(encoding='utf-8'))
+    except ValueError as e:
+        raise Blocked('INVALID_INTENT_JSON') from e
+    if not isinstance(intent, dict):
+        raise Blocked('INVALID_INTENT')
+    step = intent.get('stepId')
+    if intent.get('runId') != run_id or not isinstance(step, str) or not step:
+        raise Blocked('INTENT_IDENTITY_MISMATCH')
+    return intent
+
+
+def read_regular(fd, name):
+    """Return (content, permission bits, uid, gid); content is None when absent."""
+    try:
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None, None, None, None
+    try:
+        s = os.fstat(f)
+        if not stat.S_ISREG(s.st_mode) or s.st_size > MAX_CONTENT:
+            raise Blocked('INVALID_TARGET_FILE')
+        chunks = []
+        total = 0
+        while True:
+            data = os.read(f, 65536)
+            if not data:
+                break
+            total += len(data)
+            if total > MAX_CONTENT:
+                raise Blocked('OVERSIZED_TARGET')
+            chunks.append(data)
+        return b''.join(chunks), stat.S_IMODE(s.st_mode), s.st_uid, s.st_gid
+    finally:
+        os.close(f)
+
+
+def write_atomic(fd, name, data, mode=None, owner=None):
+    """Replace the leaf through a fsynced temporary inside the pinned directory.
+
+    mode/owner come from the replaced file: a refactor must not turn an
+    executable into a private 0600 file, and RECOVER must give the original
+    metadata back. Extended attributes and ACLs are NOT carried over.
+    """
+    tmp = '.teseo-' + secrets.token_hex(16)
+    f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(f, 'wb', closefd=True) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            if owner is not None:
+                try:
+                    # Before fchmod: chown may drop set-id bits.
+                    os.fchown(stream.fileno(), owner[0], owner[1])
+                except OSError:
+                    pass  # Not our group, or unprivileged: keep our own ids.
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode)
         # Leaf symlink replacement is not followed; parent's fd is pinned.
-        os.replace(tmp,name,src_dir_fd=fd,dst_dir_fd=fd)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
         os.fsync(fd)
     except BaseException:
-        try: os.unlink(tmp,dir_fd=fd)
-        except OSError: pass
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError:
+            pass
         raise
 
+
 def read_ledger(state):
-    p=state/'ledger.jsonl'
-    if not p.exists(): return []
-    if p.is_symlink(): raise Blocked('LEDGER_SYMLINK')
-    return [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    """Return (rows, warnings). A torn final line is truncated and reported, not fatal.
 
-def append_ledger(state,row):
-    p=state/'ledger.jsonl'
-    fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW,0o600)
-    try:
-        os.write(fd,(json.dumps(row,ensure_ascii=False,sort_keys=True)+'\n').encode('utf-8'))
-        os.fsync(fd)
-    finally: os.close(fd)
-
-def run(contract_path,intent_path,content_path=None,recover=False):
-    c=load_contract(contract_path)
-    intent=json.loads(Path(intent_path).read_text(encoding='utf-8'))
-    if intent.get('runId')!=c['runId'] or not intent.get('stepId'):
-        raise Blocked('INTENT_IDENTITY_MISMATCH')
-    op='RECOVER' if recover else 'WRITE'
-    if op not in c.get('authorizedOperations',[]): raise Blocked('OPERATION_NOT_AUTHORIZED')
-    target=intent.get('target')
-    try: authorized(target,c['scope']['allowedPaths'])
-    except Denied as e: raise Blocked(str(e)) from e
-    state=Path(c['stateDir']).resolve()
-    lock_fd=os.open(state/'lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-    try:
-        fcntl.flock(lock_fd,fcntl.LOCK_EX)
-        # Identity and allowed paths are checked under the local runner lock.
-        pre=c  # El guard valida explicitamente compatibilidad v2.4/v2.5.
-        check_contract(pre,'preflight',target)
-        ledger=read_ledger(state)
-        run_id=c['runId']; step=intent['stepId']
-        previous=[r for r in ledger if r.get('runId')==run_id and r.get('stepId')==step and r.get('op')=='PREPARED']
-        committed=[r for r in ledger if r.get('runId')==run_id and r.get('stepId')==step and r.get('op')=='COMMITTED']
-        if recover:
-            if len(previous)!=1: raise Blocked('RECOVERY_STEP_NOT_FOUND_OR_AMBIGUOUS')
-            old=previous[0]
-            if old['target']!=target: raise Blocked('RECOVERY_TARGET_MISMATCH')
-            if any(r.get('op')=='RECOVER' and r.get('stepId')==step for r in ledger):
-                return {'status':'ALREADY_RECOVERED','stepId':step}
-        elif previous:
-            if not committed: raise Blocked('INTERRUPTED_STEP_REQUIRES_RECOVERY')
-            if len(previous)==1 and len(committed)==1 and previous[0].get('expectedAfter')==intent.get('expectedAfterSha256') and previous[0]['target']==target:
-                return {'status':'ALREADY_APPLIED','stepId':step}
-            raise Blocked('DUPLICATE_STEP_DIFFERENT_INTENT')
-        fd,name=open_parent_confined(Path(c['repository']['refactorWorktree']),target)
+    Only the last line of a file that does not end in a newline can be torn
+    (crash mid-append). Dropping it always falls on the safe side: the step
+    looks unstarted or interrupted and the operator re-runs RECOVER.
+    """
+    p = state / 'ledger.jsonl'
+    if not p.exists():
+        return [], []
+    if p.is_symlink():
+        raise Blocked('LEDGER_SYMLINK')
+    raw = p.read_bytes()
+    lines = raw.split(b'\n')
+    rows = []
+    warnings = []
+    torn_at = None
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
         try:
-            before=read_regular(fd,name)
-            expected=(old['expectedAfter'] if recover else intent.get('expectedBeforeSha256'))
-            actual=sha(before) if before is not None else None
-            if recover and actual==old['expectedBefore']:
-                return {'status':'ALREADY_AT_BASELINE','stepId':step}
-            if expected!=actual: raise Blocked('SOURCE_CONTENT_DRIFT')
-            if recover:
-                back=state/(old['backupName'])
-                if back.is_symlink(): raise Blocked('BACKUP_SYMLINK')
-                data=back.read_bytes()
-                if sha(data)!=old['expectedBefore']:raise Blocked('CORRUPT_BACKUP')
-            else:
-                if not content_path: raise Blocked('CONTENT_REQUIRED')
-                payload=Path(content_path)
-                if payload.is_symlink() or not payload.is_file() or payload.stat().st_size>MAX_CONTENT:
-                    raise Blocked('INVALID_PAYLOAD')
-                data=payload.read_bytes()
-                if len(data)>MAX_CONTENT or sha(data)!=intent.get('expectedAfterSha256'):
-                    raise Blocked('PAYLOAD_HASH_MISMATCH')
-                if before is None: raise Blocked('NEW_FILES_NOT_SUPPORTED')
-                backup_name='before-'+secrets.token_hex(16)
-                bfd=os.open(state/backup_name,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-                try:
-                    with os.fdopen(bfd,'wb') as stream:
-                        stream.write(before);stream.flush();os.fsync(stream.fileno())
-                except BaseException:
-                    raise
-                append_ledger(state,{'runId':run_id,'stepId':step,'op':'PREPARED',
-                                     'target':target,'expectedBefore':expected,
-                                     'expectedAfter':sha(data),'backupName':backup_name})
-            write_atomic(fd,name,data)
-            if sha(read_regular(fd,name))!=sha(data): raise Blocked('POST_WRITE_MISMATCH')
-        finally: os.close(fd)
-        check_contract(pre,'postflight',target)
-        row={'runId':run_id,'stepId':step,'op':'RECOVER' if recover else 'COMMITTED','target':target,
-             'baselineCommit':c['repository'].get('baselineCommit'),
-             'expectedBefore':expected,'expectedAfter':sha(data),
-             'timestamp':datetime.now(timezone.utc).isoformat()}
-        if not recover:row['backupName']=backup_name
-        append_ledger(state,row)
-        return {'status':'RECOVERED' if recover else 'APPLIED','stepId':step,'target':target,'sha256':sha(data)}
+            row = json.loads(line.decode('utf-8'))
+        except ValueError as e:
+            if index == len(lines) - 1 and not raw.endswith(b'\n'):
+                torn_at = raw.rfind(b'\n') + 1
+                warnings.append('LEDGER_TORN_TAIL_IGNORED')
+                break
+            raise Blocked('LEDGER_CORRUPT') from e
+        if not isinstance(row, dict):
+            raise Blocked('LEDGER_CORRUPT')
+        rows.append(row)
+    if torn_at is not None:
+        # Must be dropped now, under the caller's lock: a later append would
+        # otherwise glue a valid row onto the broken line.
+        fd = os.open(p, os.O_WRONLY | os.O_NOFOLLOW)
+        try:
+            os.ftruncate(fd, torn_at)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return rows, warnings
+
+
+def append_ledger(state, row):
+    p = state / 'ledger.jsonl'
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, (json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n').encode('utf-8'))
+        os.fsync(fd)
     finally:
-        fcntl.flock(lock_fd,fcntl.LOCK_UN);os.close(lock_fd)
+        os.close(fd)
+
+
+def acquire_lock(state):
+    """Take the local runner lock or fail with LOCK_TIMEOUT; never wait forever."""
+    lock_fd = os.open(state / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock_fd
+        except OSError as e:
+            # EACCES is what some network filesystems report for a held flock.
+            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                os.close(lock_fd)
+                raise
+            if time.monotonic() >= deadline:
+                os.close(lock_fd)
+                raise Blocked('LOCK_TIMEOUT: another runner holds the ledger')
+            time.sleep(0.1)
+
+
+def recover_row(run_id, step, old, target, baseline, after, noop=False):
+    row = {'runId': run_id, 'stepId': step, 'op': 'RECOVER', 'target': target,
+           'baselineCommit': baseline, 'expectedBefore': old['expectedBefore'],
+           'expectedAfter': after, 'timestamp': now()}
+    if noop:
+        row['noop'] = True
+    return row
+
+
+def run(contract_path, intent_path, content_path=None, recover=False):
+    c = load_contract(contract_path)
+    intent = load_intent(intent_path, c['runId'])
+    op = 'RECOVER' if recover else 'WRITE'
+    if op not in c['authorizedOperations']:
+        raise Blocked('OPERATION_NOT_AUTHORIZED')
+    target = intent.get('target')
+    try:
+        authorized(target, c['scope']['allowedPaths'])
+    except Denied as e:
+        raise Blocked(str(e)) from e
+    state = Path(c['stateDir']).resolve()
+    baseline = c['repository'].get('baselineCommit')
+    lock_fd = acquire_lock(state)
+    try:
+        # Identity and allowed paths are checked under the local runner lock.
+        # El guard valida explicitamente compatibilidad v2.4/v2.5.
+        check_contract(c, 'preflight', target)
+        ledger, warnings = read_ledger(state)
+        run_id = c['runId']
+        step = intent['stepId']
+        mine = [r for r in ledger if r.get('runId') == run_id and r.get('stepId') == step]
+        previous = [r for r in mine if r.get('op') == 'PREPARED']
+        committed = [r for r in mine if r.get('op') == 'COMMITTED']
+        recovered = [r for r in mine if r.get('op') == 'RECOVER']
+        old = {}
+        owner = None
+        if recover:
+            if len(previous) != 1:
+                raise Blocked('RECOVERY_STEP_NOT_FOUND_OR_AMBIGUOUS')
+            old = previous[0]
+            if not all(k in old for k in ('target', 'expectedBefore', 'expectedAfter', 'backupName')):
+                raise Blocked('LEDGER_ROW_INCOMPLETE')
+            if old['target'] != target:
+                raise Blocked('RECOVERY_TARGET_MISMATCH')
+            if recovered:
+                return {'status': 'ALREADY_RECOVERED', 'stepId': step}
+        elif previous:
+            # A recovered step is closed: the ledger says COMMITTED, but the file
+            # is back at its before-image, so it must never report ALREADY_APPLIED.
+            if recovered:
+                raise Blocked('STEP_ALREADY_RECOVERED_NEW_STEP_REQUIRED')
+            if not committed:
+                raise Blocked('INTERRUPTED_STEP_REQUIRES_RECOVERY')
+            if (len(previous) == 1 and len(committed) == 1
+                    and previous[0].get('expectedAfter') == intent.get('expectedAfterSha256')
+                    and previous[0]['target'] == target):
+                return {'status': 'ALREADY_APPLIED', 'stepId': step}
+            raise Blocked('DUPLICATE_STEP_DIFFERENT_INTENT')
+        fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
+        try:
+            before, mode, uid, gid = read_regular(fd, name)
+            expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
+            actual = sha(before) if before is not None else None
+            if recover and actual == old['expectedBefore']:
+                # Crash between PREPARED and the replacement: the file was never
+                # changed. Close the step instead of leaving it interrupted forever.
+                append_ledger(state, recover_row(run_id, step, old, target, baseline,
+                                                 old['expectedBefore'], noop=True))
+                result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step}
+                if warnings:
+                    result['warnings'] = warnings
+                return result
+            if expected != actual:
+                raise Blocked('SOURCE_CONTENT_DRIFT')
+            if recover:
+                if not BACKUP_NAME.fullmatch(str(old['backupName'])):
+                    raise Blocked('INVALID_BACKUP_NAME')
+                back = state / old['backupName']
+                if back.is_symlink():
+                    raise Blocked('BACKUP_SYMLINK')
+                data = back.read_bytes()
+                if sha(data) != old['expectedBefore']:
+                    raise Blocked('CORRUPT_BACKUP')
+                mode = old.get('mode')
+                owner = (old.get('uid'), old.get('gid')) if 'uid' in old else None
+            else:
+                if not content_path:
+                    raise Blocked('CONTENT_REQUIRED')
+                payload = Path(content_path)
+                if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > MAX_CONTENT:
+                    raise Blocked('INVALID_PAYLOAD')
+                data = payload.read_bytes()
+                if len(data) > MAX_CONTENT or sha(data) != intent.get('expectedAfterSha256'):
+                    raise Blocked('PAYLOAD_HASH_MISMATCH')
+                if before is None:
+                    raise Blocked('NEW_FILES_NOT_SUPPORTED')
+                owner = (uid, gid)
+                backup_name = 'before-' + secrets.token_hex(16)
+                bfd = os.open(state / backup_name,
+                              os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+                try:
+                    with os.fdopen(bfd, 'wb') as stream:
+                        stream.write(before)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except BaseException:
+                    # No PREPARED row points at this backup yet: do not leave an orphan.
+                    try:
+                        os.unlink(state / backup_name)
+                    except OSError:
+                        pass
+                    raise
+                append_ledger(state, {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
+                                      'target': target, 'expectedBefore': expected,
+                                      'expectedAfter': sha(data), 'backupName': backup_name,
+                                      'segment': c['scope'].get('segment'),
+                                      'mode': mode, 'uid': uid, 'gid': gid,
+                                      'baselineCommit': baseline, 'timestamp': now()})
+            write_atomic(fd, name, data, mode, owner)
+            written, written_mode, _, _ = read_regular(fd, name)
+            if sha(written) != sha(data):
+                raise Blocked('POST_WRITE_MISMATCH')
+            if mode is not None and written_mode != mode:
+                raise Blocked('POST_WRITE_MODE_MISMATCH')
+        finally:
+            os.close(fd)
+        check_contract(c, 'postflight', target)
+        row = {'runId': run_id, 'stepId': step, 'op': 'RECOVER' if recover else 'COMMITTED',
+               'target': target, 'segment': c['scope'].get('segment'),
+               'baselineCommit': baseline, 'expectedBefore': expected, 'expectedAfter': sha(data),
+               'mode': mode, 'timestamp': now()}
+        if not recover:
+            row['backupName'] = backup_name
+        append_ledger(state, row)
+        result = {'status': 'RECOVERED' if recover else 'APPLIED', 'stepId': step,
+                  'target': target, 'sha256': sha(data)}
+        if warnings:
+            result['warnings'] = warnings
+        return result
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('operation',choices=['write','recover'])
-    ap.add_argument('--contract',required=True)
-    ap.add_argument('--intent',required=True)
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('operation', choices=['write', 'recover'])
+    ap.add_argument('--contract', required=True)
+    ap.add_argument('--intent', required=True)
     ap.add_argument('--content-file')
-    args=ap.parse_args()
-    try: result=run(args.contract,args.intent,args.content_file,args.operation=='recover')
-    except (Blocked,Denied,KeyError,ValueError,OSError) as e:
-        print(json.dumps({'status':'BLOCKED','reason':str(e)}),file=sys.stderr)
+    args = ap.parse_args()
+    try:
+        result = run(args.contract, args.intent, args.content_file, args.operation == 'recover')
+    except (Blocked, Denied, KeyError, ValueError, TypeError, AttributeError, OSError,
+            subprocess.SubprocessError) as e:
+        print(json.dumps({'status': 'BLOCKED', 'reason': str(e)}), file=sys.stderr)
         return 2
-    print(json.dumps(result));return 0
-if __name__=='__main__':sys.exit(main())
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -9,6 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,3 +22,20 @@ jobs:
           python crear_skill_refactor_v2.5.py --check
           python crear_skill_refactor_v2.5.py
           cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256
+  test-windows:
+    # Discovery must work on Windows and the POSIX-only parts must SKIP with a
+    # reason. Before this job existed they errored, or returned nothing silently.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Portable tests and packaging
+        shell: bash
+        run: |
+          python -m unittest discover -s tests -v
+          python scripts/version_audit.py --self-check
+          python crear_skill_refactor_v2.5.py --check
+          python crear_skill_refactor_v2.5.py

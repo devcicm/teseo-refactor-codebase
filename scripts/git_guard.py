@@ -7,13 +7,15 @@ considera confiable sólo cuando lo proporciona un coordinador externo al repo.
 import argparse
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+import re
 import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from path_policy import authorized, components, Denied, open_parent_confined
+from path_policy import authorized, components, Denied
 
 TRUSTED_GIT = '/usr/bin/git' if Path('/usr/bin/git').is_file() else None
+GIT_TIMEOUT = 20
 
 UNTRUSTED_GIT_ENV = (
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
@@ -41,19 +43,34 @@ def git_environment():
     return env
 
 
-def git(repo, *args, ok=True):
+def git_command(repo):
+    """Shared prefix: fixed-path git, no fsmonitor, hooks or external diff."""
+    return [TRUSTED_GIT, '-C', str(repo), '--no-optional-locks',
+            '-c', 'core.fsmonitor=false',
+            '-c', 'core.hooksPath=/dev/null',
+            '-c', 'core.untrackedCache=false',
+            '-c', 'diff.external=false',
+            '--no-pager']
+
+
+def git_run(repo, *args):
+    """Run TRUSTED_GIT. Timeouts and git failures surface as Blocked, never as tracebacks."""
     if not TRUSTED_GIT or not os.path.isabs(TRUSTED_GIT):
         raise Blocked('TRUSTED_GIT_UNAVAILABLE')
-    command=[TRUSTED_GIT, '-C', str(repo), '--no-optional-locks',
-             '-c', 'core.fsmonitor=false',
-             '-c', 'core.hooksPath=/dev/null',
-             '-c', 'core.untrackedCache=false',
-             '-c', 'diff.external=false',
-             '--no-pager', *args]
-    p=subprocess.run(command,capture_output=True,env=git_environment(),check=False,timeout=20)
-    if ok and p.returncode:
-        raise Blocked(f'git {args[0]} failed: {p.stderr.decode(errors="replace")[:300]}')
-    return p.stdout.decode('utf-8',errors='replace').strip()
+    try:
+        command = git_command(repo) + list(args)
+        return subprocess.run(command, capture_output=True, env=git_environment(),
+                              check=False, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise Blocked(f'GIT_TIMEOUT: git {args[0]} exceeded {GIT_TIMEOUT}s') from exc
+
+
+def git(repo, *args, ok=True):
+    process = git_run(repo, *args)
+    if ok and process.returncode:
+        raise Blocked(f'git {args[0]} failed: {process.stderr.decode(errors="replace")[:300]}')
+    return process.stdout.decode('utf-8', errors='replace').strip()
+
 
 def identity(root):
     root = Path(root).resolve()
@@ -69,58 +86,105 @@ def identity(root):
                 HEAD=oid, detached=not bool(branch))
 
 
+def neutralized_filters(repo):
+    """'-c' arguments that disable every clean/smudge/process filter git would apply.
+
+    'git status' hashes stat-dirty files through their clean filter, so repository
+    configuration (git-lfs and similar tools work this way) can name an external
+    program that a status would otherwise run. Listing config keys executes
+    nothing; an emptied filter with required=false becomes a no-op.
+    """
+    config = git_run(repo, 'config', '--null', '--name-only', '--get-regexp', r'^filter\.')
+    if config.returncode not in (0, 1):
+        raise Blocked('GIT_CONFIG_UNREADABLE: ' + config.stderr.decode(errors='replace')[:300])
+    names = set()
+    for key in re.split(r'[\0\n]', config.stdout.decode('utf-8', errors='replace')):
+        parts = key.strip().split('.', 2)
+        if len(parts) == 3 and parts[2] in ('clean', 'smudge', 'process'):
+            names.add(parts[1])
+    arguments = []
+    for name in sorted(names):
+        for key in ('clean', 'smudge', 'process'):
+            arguments += ['-c', f'filter.{name}.{key}=']
+        arguments += ['-c', f'filter.{name}.required=false']
+    return arguments
+
+
 def safe_patterns(patterns):
     if not isinstance(patterns, list) or not patterns:
         raise Blocked('EMPTY_SCOPE')
     for pat in patterns:
-        try: components(pat)
-        except Denied as e: raise Blocked(str(e)) from e
+        try:
+            components(pat)
+        except Denied as e:
+            raise Blocked(str(e)) from e
     return patterns
 
 
-def check_path(root, relpath, patterns):
+def gitlink_paths(repo):
+    """Relative directories recorded as gitlinks (mode 160000). Reads the index only."""
+    links = set()
+    for entry in git(repo, 'ls-files', '--stage', '-z').split('\0'):
+        if entry.startswith('160000 '):
+            links.add(entry.split('\t', 1)[1])
+    return links
+
+
+def check_path(root, relpath, patterns, gitlinks=()):
     try:
         authorized(relpath, patterns)
-        rel=components(relpath)
-        current=Path(root).resolve()
+        # A submodule directory is another repository that this guard does not
+        # inspect; it must not silently accept a target inside one.
+        if any(relpath == link or relpath.startswith(link + '/') for link in gitlinks):
+            raise Blocked('SUBMODULE_PATH_UNSUPPORTED')
+        rel = components(relpath)
+        current = Path(root).resolve()
         for item in rel:
-            current=current/item
-            if current.is_symlink(): raise Blocked('SYMLINK_PATH')
-        target=current.resolve()
+            current = current / item
+            if current.is_symlink():
+                raise Blocked('SYMLINK_PATH')
+        target = current.resolve()
         if not target.is_relative_to(Path(root).resolve()):
             raise Blocked('OUTSIDE_WORKTREE')
     except Denied as e:
         raise Blocked(str(e)) from e
     return relpath
 
+
 def status_paths(repo):
-    """Parse porcelain-v1 -z. No repo-provided fsmonitor or hooks executed."""
-    if not TRUSTED_GIT: raise Blocked('TRUSTED_GIT_UNAVAILABLE')
-    cmd=[TRUSTED_GIT, '-C', str(repo), '--no-optional-locks',
-         '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-         '-c', 'core.untrackedCache=false', '--no-pager', 'status',
-         '--porcelain=v1', '-z', '--untracked-files=all']
-    p=subprocess.run(cmd,capture_output=True,env=git_environment(),check=True,timeout=20)
-    toks=p.stdout.split(b'\0')
-    out=[]; i=0
-    while i<len(toks) and toks[i]:
-        item=toks[i]
-        if len(item)<4 or item[2:3]!=b' ':
+    """Parse porcelain-v1 -z. No repo-provided fsmonitor, hooks or filters executed.
+
+    Submodules are ignored on purpose: recursing into them would apply their own
+    configuration (filters, fsmonitor), which lives outside this repository's guard.
+    """
+    process = git_run(repo, *neutralized_filters(repo), 'status', '--porcelain=v1', '-z',
+                      '--untracked-files=all', '--ignore-submodules=all')
+    if process.returncode:
+        raise Blocked('git status failed: ' + process.stderr.decode(errors='replace')[:300])
+    toks = process.stdout.split(b'\0')
+    out = []
+    i = 0
+    while i < len(toks) and toks[i]:
+        item = toks[i]
+        if len(item) < 4 or item[2:3] != b' ':
             raise Blocked('UNEXPECTED_PORCELAIN')
-        xy=item[:2]
+        xy = item[:2]
         out.append(item[3:].decode(errors='surrogateescape'))
-        i+=1
+        i += 1
         if b'R' in xy or b'C' in xy:
-            if i>=len(toks) or not toks[i]:
+            if i >= len(toks) or not toks[i]:
                 raise Blocked('UNEXPECTED_PORCELAIN_RENAME')
             out.append(toks[i].decode(errors='surrogateescape'))
-            i+=1
+            i += 1
     return sorted(set(out))
+
 
 def check_contract(contract, mode, target=None):
     if not isinstance(contract, dict) or contract.get('protocol') not in ('teseo-v2.4', 'teseo-v2.5'):
         raise Blocked('INVALID_CONTRACT_VERSION')
     repo = contract.get('repository', {})
+    if not isinstance(repo, dict):
+        raise Blocked('INCOMPLETE_IDENTITY')
     must = ('refactorWorktree', 'gitDir', 'gitCommonDir', 'expectedBranch', 'lastVerifiedCommit')
     if not all(isinstance(repo.get(k), str) and repo[k] for k in must):
         raise Blocked('INCOMPLETE_IDENTITY')
@@ -138,22 +202,29 @@ def check_contract(contract, mode, target=None):
     for k, v in expected.items():
         if actual[k] != v:
             raise Blocked(f'{k.upper()}_DRIFT expected={v!r} actual={actual[k]!r}')
-    patterns = safe_patterns(contract.get('scope', {}).get('allowedPaths'))
+    scope = contract.get('scope', {})
+    patterns = safe_patterns(scope.get('allowedPaths') if isinstance(scope, dict) else None)
+    gitlinks = gitlink_paths(root)
     if target:
-        check_path(root, target, patterns)
+        check_path(root, target, patterns, gitlinks)
     dirty = status_paths(root)
     violations = []
     for p in dirty:
         try:
-            check_path(root, p, patterns)
+            check_path(root, p, patterns, gitlinks)
         except Blocked as ex:
             violations.append({'path': p, 'reason': str(ex)})
     if violations:
-        raise Blocked('DIRTY_OUTSIDE_SCOPE: '+ json.dumps(violations, ensure_ascii=False))
-    return {'result': 'VERIFIED_PREFLIGHT' if mode == 'preflight' else 'VERIFIED_POSTFLIGHT',
-            'identity': actual, 'target': target, 'dirtyTrackedAndUntracked': dirty,
-            'limitations': ['Does not inspect ignored files', 'Not a write interceptor',
-                            'TOCTOU possible without a trusted runner']}
+        raise Blocked('DIRTY_OUTSIDE_SCOPE: ' + json.dumps(violations, ensure_ascii=False))
+    limitations = ['Does not inspect ignored files', 'Not a write interceptor',
+                   'TOCTOU possible without a trusted runner']
+    result = {'result': 'VERIFIED_PREFLIGHT' if mode == 'preflight' else 'VERIFIED_POSTFLIGHT',
+              'identity': actual, 'target': target, 'dirtyTrackedAndUntracked': dirty,
+              'limitations': limitations}
+    if gitlinks:
+        limitations.append('Submodules are neither inspected nor recursed into')
+        result['submodules'] = sorted(gitlinks)
+    return result
 
 
 def main():
@@ -161,22 +232,28 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     inp = sub.add_parser('inspect', help='read-only worktree identity/status')
     inp.add_argument('--repo', required=True)
-    for name in ('preflight','postflight'):
+    for name in ('preflight', 'postflight'):
         p = sub.add_parser(name, help='detect drift with trusted external contract (read-only)')
         p.add_argument('--contract', required=True)
         p.add_argument('--target', help='relative path of intended edit')
     args = parser.parse_args()
     try:
         if args.cmd == 'inspect':
-            result = {'identity': identity(args.repo), 'dirtyTrackedAndUntracked': status_paths(args.repo)}
+            root = Path(args.repo)
+            gitlinks = gitlink_paths(root)
+            result = {'identity': identity(root), 'dirtyTrackedAndUntracked': status_paths(root),
+                      'note': 'No repo-provided fsmonitor, hooks or filters executed'}
+            if gitlinks:
+                result['submodules'] = sorted(gitlinks)
         else:
             c = json.loads(Path(args.contract).read_text(encoding='utf-8'))
             result = check_contract(c, args.cmd, args.target)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-    except (Blocked, OSError, subprocess.CalledProcessError, ValueError, KeyError) as ex:
+    except (Blocked, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as ex:
         print(json.dumps({'result': 'BLOCKED', 'reason': str(ex)}, ensure_ascii=False), file=sys.stderr)
         return 2
     return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())

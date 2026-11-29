@@ -8,7 +8,7 @@ artefacto es evidencia candidata, NO prueba de que sea una dimensión activa E(P
 from __future__ import annotations
 import argparse, hashlib, json, os, platform, shutil
 from pathlib import Path
-from path_policy import read_confined, Denied
+from path_policy import CONFINEMENT, read_confined, Denied
 
 SKIP_DIRS={'.git','.hg','.svn','node_modules','vendor','dist','build','target','bin','obj','.venv','venv','__pycache__','.next','.cache'}
 TOOLS={
@@ -52,7 +52,7 @@ def artifacts(root:Path, limit=500):
             p=Path(base)/name
             if not p.is_symlink() and (name in ARTIFACT_NAMES or p.suffix.lower() in ARTIFACT_SUFFIXES):
                 try:
-                    relative=str(p.relative_to(root))
+                    relative=p.relative_to(root).as_posix()  # POSIX components: read_confined rejects backslashes
                     raw=read_confined(root, relative, max_bytes=10_000_000)
                     rows.append({'path':relative,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()})
                 except (OSError, Denied): continue
@@ -67,6 +67,8 @@ def probe(root:Path):
       'root':str(root),'cwd':os.getcwd(),
       'platform':{'system':platform.system(),'release':platform.release(),'machine':platform.machine(),'python_for_probe':platform.python_version()},
       'detected_tools':tools,'candidate_artifacts':artifacts(root),
+      'confinement':CONFINEMENT,
+      'limitations':[] if CONFINEMENT=='POSIX_DIRFD' else ['Reads use path checks (lstat + resolve), not POSIX dirfd confinement: a swap between check and read is possible.'],
       'warning':'Discovery only: detected tools/artifacts are candidates. Activate E(P) dimensions only with project evidence.'}
 
 def self_test():

@@ -7,7 +7,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
-from path_policy import read_confined, Denied
+from path_policy import CONFINEMENT, read_confined, Denied
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "target",
              "bin", "obj", ".venv", "venv", "__pycache__"}
@@ -48,7 +48,9 @@ def main():
     files_seen = 0
     for p in walk(root):
         files_seen += 1
-        rel = str(p.relative_to(root))
+        # as_posix(): read_confined validates POSIX components, so a Windows
+        # backslash would otherwise deny every read and return zero candidates.
+        rel = p.relative_to(root).as_posix()
         if p.name in MANIFESTS or p.suffix in {".sln", ".csproj"}: manifests.append(rel)
         if p.suffix.lower() in LANG: langs[LANG[p.suffix.lower()]] += 1
         try:
@@ -63,7 +65,10 @@ def main():
         "root": str(root), "files_seen": files_seen, "languages": dict(langs),
         "manifests": sorted(manifests), "large_files": sorted(large),
         "candidates": {k: sorted(v) for k, v in sorted(candidates.items())},
-        "warning": "Candidates are not confirmed findings; skips symlinks and refuses unconfined reads."
+        "confinement": CONFINEMENT,
+        "warning": "Candidates are not confirmed findings; skips symlinks and refuses unconfined reads.",
+        "limitations": [] if CONFINEMENT == "POSIX_DIRFD" else [
+            "Reads use path checks (lstat + resolve), not POSIX dirfd confinement: a swap between check and read is possible."],
     }
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

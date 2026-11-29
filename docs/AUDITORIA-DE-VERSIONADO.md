@@ -53,3 +53,31 @@ La ausencia de evidencia suficiente no autoriza afirmar que una función no exis
 ## Límites
 
 El guard no intercepta otras escrituras, el runner no impone sandbox OS, `version_audit.py` no verifica versiones reales de procesos, y la comparación de propósitos necesita evidencia manual/dinámica. Todas estas limitaciones se conservan expresamente para evitar promesas engañosas.
+
+## Auditoría adversaria de la candidata (2026-11-28)
+
+La compuerta de esta auditoría se aplicó a la propia skill: cada declaración se
+contrastó con una sonda ejecutable sobre fixtures desechables. Lo que sigue
+está reproducido, no inferido por lectura.
+
+| Declaración AS-IS | Realidad comprobada | Tratamiento AS-BUILT | Verificación |
+|---|---|---|---|
+| "Nunca degradar las garantías silenciosamente" | En Windows `discover.py` devolvía 0 candidatos y `environment_probe.py` 0 artefactos sin avisar; su `--self-test` fallaba; el runner moría con `ModuleNotFoundError: fcntl` | Discovery multiplataforma que declara `confinement`; runner responde `BLOCKED: UNSUPPORTED_PLATFORM`; tests POSIX se omiten con motivo | Suite en Windows: 16 errores → 0 |
+| "La inspección pasiva no debe ejecutar … filtros" | El `git status` del guard ejecutaba filtros `clean` y `process` del repo (mecanismo de git-lfs), también dentro de submódulos | Filtros neutralizados por configuración; `--ignore-submodules=all`; objetivo en submódulo rechazado | Espía no ejecutado; `test_git_guard.py` |
+| Prueba obligatoria "contrato malformado → BLOCKED" | Tipos malformados daban traceback; `"approved": "false"` autorizaba; `authorizedOperations: "…RECOVER"` autorizaba por subcadena | Validación estricta de formas; `approved` sólo `true` booleano; operaciones como lista | `test_malformed_inputs_exit_as_blocked_json` |
+| Runner: "recuperación del before-image" | WRITE dejaba `0755 → 0600` y RECOVER no devolvía el modo; tras RECOVER un WRITE repetido respondía `ALREADY_APPLIED` | Modo y dueño conservados; paso recuperado queda cerrado | `test_write_keeps_file_mode_and_recover_restores_it` |
+| "external_commands_executed: 0" | `runtime_probe.py` lanzaba `node` del PATH en cada invocación | Pasivo por defecto; `--node` explícito | `test_runtime_probe_is_passive_unless_node_is_requested` |
+| `paridad.md`: 7 comparadores | 5 implementados; `normalized` y `schema` no existían y no se decía | Declarado en `verify_invariants.py`, `paridad.md` y `CAPABILITIES.json` | `test_unknown_comparator_not_green` |
+| `exact`: "bytes/texto/valor idéntico" | `1`, `1.0` y `true` comparaban igual | Estricto por tipo; JSON sin `NaN` ni claves duplicadas | `test_exact_comparator_distinguishes_json_types` |
+| Evidence Graph "valida procedencia" | Un nodo sin ninguna arista daba `VERIFIED` | Nodo aislado → `PARTIAL` | `test_isolated_evidence_is_only_partial` |
+| `CAPABILITIES.json`: inventario verificable | Omitía `evidence_graph.py`, `path_policy.py` y `runtime_probe.py` | Entradas añadidas; también lo NO implementado (host no POSIX, objetivo borrado, aprobación por intención) | `--self-check` |
+| `VALIDACION-v2.5.md`: "29/29", CI remoto por verificar | 36 tests; CI del PR en verde | Informe actualizado a 61 | Este documento |
+| Ledger de `plantillas.md` (segmento, identidad pre/post) frente a `ledger.jsonl` | El runner no registraba segmento ni modo | Filas con `segment` y `mode`; reglas de cierre documentadas | `gobernanza-v2.5.md` §2 |
+| SHA del generador v2.4 registrado en `VALIDACION-v2.4.md` | En `main` el archivo (`4206badc…`) **no** coincide con su registro (`f2faf71a…`); la rama lo repara con un salto de línea, sin documentarlo | Documentado aquí | Comparación de blobs `main` vs rama |
+| "ZIP determinista" | Reproducible entre Linux py3.10 y py3.12; distinto en Windows | Limitación declarada | `README.md` |
+
+Pendiente de decisión del titular, no corregido aquí: la autorización cubre
+alcance y caducidad pero no el contenido de cada paso; el ledger no está
+encadenado criptográficamente; `RECOVER` no recrea archivos borrados; el
+inventario `--project` sólo mira la raíz del repo; el límite de 2 MB por archivo;
+el repositorio público carece de licencia.

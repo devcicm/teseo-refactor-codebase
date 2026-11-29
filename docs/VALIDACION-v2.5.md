@@ -1,30 +1,32 @@
 # Validación técnica — Teseo v2.5.0-rc.1
 
-**Fecha:** 2026-10-14. **Base:** Teseo v2.4 (original local preservado y worktree separado). **Cambios:** v2.5 en `feat/teseo-v2.5`.
+**Fecha:** 2026-11-28 (primera versión 2026-10-14). **Base:** Teseo v2.4 (original local preservado y worktree separado). **Cambios:** v2.5 en `feat/teseo-v2.5`.
 
 ## Paridad documental
 
 - `references/criterios.md`: idéntico al de v2.4; 77 IDs N10, D6, FE24, BE22, ALG5, RES5, OBJ5.
-- `crear_skill_refactor_v2.4.py`: conservado por compatibilidad histórica.
+- `crear_skill_refactor_v2.4.py`: conservado por compatibilidad histórica. Su contenido no cambió; la rama sólo añade el salto de línea final que hace cierto el SHA-256 que `VALIDACION-v2.4.md` registra (en `main` el archivo no coincide con su propio registro).
 - Fuentes v2.5 canónicas en árbol Git; nuevo empaquetador sólo lee las fuentes y verifica manifiesto.
 
-## Pruebas ejecutadas localmente
+## Pruebas ejecutadas
 
-| Grupo | Resultado | Alcance |
+Entornos de la revisión del 2026-11-28:
+
+| Entorno | Python | git | Resultado |
+|---|---|---|---|
+| CI GitHub, PR #1, commit `b56de23` (antes de esta revisión) | 3.12.15 | ubuntu-latest | 36/36 PASS |
+| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **61/61 PASS** |
+| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 61: 24 PASS + 37 omitidos con motivo |
+
+Antes de esta revisión la misma suite en Windows daba 16 errores.
+
+| Grupo | Tests | Alcance |
 |---|---|---|
-| Suite original Git | 12/12 PASS | preflight, ramas, HEAD, symlink, alcance |
-| Falsificación PATH | PASS | inventario no ejecuta el binario sintético |
-| Symlink en discovery | PASS | no lee contenido fuera del directorio |
-| Glob por componentes | PASS | `src/*.py` no incluye subdirectorios |
-| `core.fsmonitor` sintético | PASS | no ejecuta monitor externo durante status |
-| Runner: escritura atómica/idempotencia | PASS | un archivo regular, worktree descartable |
-| Runner: recuperación y evento PREPARED | PASS | restaura before-image bajo precondiciones |
-| Runner: caducidad, HEAD, alcance, hash | PASS | BLOCKED en desvíos |
-| Evidence Graph | PASS | estructura y referencias verificadas, sin causalidad inferida |
-| Comparadores | PASS | FAIL crítico bloquea, falta de evidencia PARTIAL |
-| Suite completa | **29/29 PASS** | Python unittest sobre fixtures sintéticos |
-| MANIFEST SHA-256 | PASS | se genera desde fuentes v2.5 y verifica paquete |
-| ZIP determinista | PASS | reproducible sobre la misma fuente |
+| Git guard | 17 | preflight, ramas, HEAD, symlink, alcance, protocolos; filtros `clean` del repo nunca ejecutados; filtro roto no tumba `status`; submódulo; timeout → `BLOCKED` |
+| Runner | 16 | escritura atómica conservando modo/dueño, idempotencia, recuperación, paso cerrado, contratos malformados → `BLOCKED`, ledger truncado, timeout de lock |
+| Adversarial transversal | 13 | PATH falso, `runtime_probe` pasivo, discovery en el host actual, fsmonitor, matcher, comparadores estrictos, JSON no estándar |
+| Evidence Graph | 6 | estructura, enlaces, nodo aislado → `PARTIAL` |
+| Contrato de versión | 9 | versión, catálogo, protocolos del guard por comportamiento, `pyproject` en Python < 3.11 |
 
 ## Identidad de versión auditada
 
@@ -35,6 +37,41 @@ mantiene con cuenta 77 + SHA-256 y existe `CAPABILITIES.json` para separar
 promesas, implementación y cobertura de pruebas. Para pruebas actualizadas,
 consultar `scripts/version_audit.py --self-check` y suite actual de tests.
 
+## Auditoría adversaria (2026-11-28)
+
+Hallazgos reproducidos con sondas sobre fixtures desechables y corregidos en el
+mismo changeset. Detalle en `AUDITORIA-DE-VERSIONADO.md`.
+
+| Hallazgo | Antes | Ahora |
+|---|---|---|
+| Metadatos del archivo | WRITE dejaba `0755 → 0600`; RECOVER no restauraba el modo | modo y dueño se conservan y se restauran |
+| WRITE tras RECOVER | `ALREADY_APPLIED` con el archivo en el before-image | `BLOCKED: STEP_ALREADY_RECOVERED_NEW_STEP_REQUIRED` |
+| Paso interrumpido antes de reemplazar | bloqueado de forma permanente | se cierra; reintentar exige `stepId` nuevo |
+| Contrato malformado | traceback, exit 1; `"approved": "false"` aceptado | `BLOCKED`, exit 2, con motivo |
+| Filtros de git | `git status` del guard ejecutaba `clean`/`process`, también en submódulos | neutralizados; submódulos no se recorren |
+| Timeout de git | `TimeoutExpired` sin capturar | `BLOCKED: GIT_TIMEOUT` |
+| `runtime_probe.py` | lanzaba `node` del PATH reportando 0 comandos | pasivo; `--node` explícito |
+| Comparador `exact` | `1` == `true` == `1.0` | estricto por tipo; JSON sin `NaN` ni claves duplicadas |
+| Evidence Graph | `VERIFIED` sin ninguna arista | nodo aislado → `PARTIAL` |
+| Discovery en Windows | 0 candidatos y 0 artefactos, sin aviso; `--self-test` fallaba | funciona y declara `confinement` |
+| Runner en Windows | `ModuleNotFoundError: fcntl` | `BLOCKED: UNSUPPORTED_PLATFORM` |
+| `pyproject.toml` en Python < 3.11 | `ModuleNotFoundError: tomllib` | reportado como no verificado |
+| Matcher con varios `**` | crecimiento exponencial | memoizado, tiempo constante |
+| Clon con `core.autocrlf=true` | 46/46 archivos CRLF; `--check` y build fallan para siempre; manifiesto escrito con CRLF | 0 CRLF por `.gitattributes`; manifiesto en bytes |
+| Ledger truncado | ilegible de forma permanente | cola recortada y avisada |
+
+## Hipótesis que la evidencia refutó
+
+Se intentaron y **no** se reprodujeron; no se modificó nada por su causa.
+
+- `fsmonitor` de un submódulo ejecutado por el guard: `-c core.fsmonitor=false`
+  se propaga al submódulo (git 2.34.1). El caso real era otro: filtros.
+- Nombre de archivo no UTF-8 revienta la salida del guard: no revienta.
+  Residual: el JSON sale con bytes no UTF-8.
+- `sqlite_probe.py` falla en Windows: funciona.
+- Codificación por defecto en Windows: sólo aparece sin modo UTF-8
+  (`PYTHONUTF8=0`); era real y se corrigió con `encoding` explícito.
+
 ## Límites / NO VERIFICADO
 
 - La suite verifica herramientas y fixtures; **NO** demuestra equivalencia completa de aplicaciones ajenas.
@@ -42,12 +79,20 @@ consultar `scripts/version_audit.py --self-check` y suite actual de tests.
 - No se ha validado recuperación de estados externos, servicios ni transacciones distribuidas.
 - No se ha implementado enforcement de commits, renombrados multiarchivo, movimiento de ramas ni concurrencia distribuida.
 - No se han ejecutado los 77 criterios como analizadores automáticos; son catálogo de auditoría.
-- El CI remoto de GitHub se verifica por separado tras publicar; pruebas locales no implican CI remoto correcto.
+- macOS no se ejecutó en esta revisión: el runner y el guard dependen de
+  `/usr/bin/git` y POSIX, y la inferencia de que funcionan ahí no está probada.
+- Requisito git ≥ 2.31 tomado de las notas de versión (`rev-parse
+  --path-format`); no se ejecutó contra un git anterior.
+- El job de CI `test-windows` replica localmente lo verificado en un Windows
+  real; su primer resultado remoto se verá al publicar el PR.
+- El ZIP es determinista por plataforma/toolchain: Linux y Windows producen
+  hashes distintos para las mismas fuentes.
 
 ## Comandos reproducibles
 
 ```bash
 python -m unittest discover -s tests -v
+python scripts/version_audit.py --self-check
 python crear_skill_refactor_v2.5.py --check
 python crear_skill_refactor_v2.5.py
 (cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256)

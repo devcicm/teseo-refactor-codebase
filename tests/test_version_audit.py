@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,20 +7,29 @@ from sys import path
 path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import version_audit
 
+def can_symlink():
+    """Creating links needs a privilege on Windows; decide once per host."""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            __import__('os').symlink('target',str(Path(td)/'link'))
+        return True
+    except (OSError,NotImplementedError,AttributeError):
+        return False
+
 
 class VersionContractTest(unittest.TestCase):
     def test_self_consistency(self):
         self.assertEqual([],version_audit.audit_self())
     def test_metadata_is_prerelease_not_stable(self):
-        v=json.loads((version_audit.ROOT/'VERSION.json').read_text())
+        v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
         self.assertTrue(version_audit.SEMVER.fullmatch(v['release_version']))
         self.assertEqual(v['release_channel'],'release_candidate')
         self.assertIn('-',v['release_version'])
         self.assertNotEqual(v['release_version'],v['protocol_version'])
     def test_canonical_catalog_immutable(self):
-        v=json.loads((version_audit.ROOT/'VERSION.json').read_text())
+        v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
         self.assertEqual(v['criteria']['count'],77)
-        self.assertEqual(len(set(version_audit.ID.findall((version_audit.ROOT/v['criteria']['file']).read_text())) - {'N-01'}),77)
+        self.assertEqual(len(set(version_audit.ID.findall((version_audit.ROOT/v['criteria']['file']).read_text(encoding='utf-8'))) - {'N-01'}),77)
     def test_detects_changed_declared_version(self):
         with tempfile.TemporaryDirectory() as td:
             import shutil
@@ -28,8 +38,22 @@ class VersionContractTest(unittest.TestCase):
                 shutil.copy2(version_audit.ROOT/name,d/name)
             for directory in ['references','scripts','tests']:
                 shutil.copytree(version_audit.ROOT/directory,d/directory)
-            (d/'README.md').write_text('# Teseo — refactor v0.0.0\n')
+            # encoding explicito: sin el, un Windows estandar escribe cp1252 y el
+            # auditor (que lee UTF-8) ve un README ilegible en vez de otra version.
+            (d/'README.md').write_text('# Teseo — refactor v0.0.0\n',encoding='utf-8')
             self.assertIn('VERSION_MISMATCH_README.md',version_audit.audit_self(d))
+    def test_self_check_verifies_guard_protocols_by_behaviour(self):
+        # Text matching in the source cannot tell what the guard accepts.
+        with tempfile.TemporaryDirectory() as td:
+            import shutil
+            d=Path(td)
+            for name in ['SKILL.md','README.md','VERSION.json','CAPABILITIES.json','crear_skill_refactor_v2.5.py']:
+                shutil.copy2(version_audit.ROOT/name,d/name)
+            for directory in ['references','scripts','tests']:
+                shutil.copytree(version_audit.ROOT/directory,d/directory)
+            guard=(d/'scripts'/'git_guard.py').read_text(encoding='utf-8')
+            (d/'scripts'/'git_guard.py').write_text(guard.replace("('teseo-v2.4', 'teseo-v2.5')","('teseo-v2.4')"),encoding='utf-8')
+            self.assertIn('GUARD_REJECTS_teseo-v2.5',version_audit.audit_self(d))
     def test_static_project_inventory(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
@@ -37,11 +61,24 @@ class VersionContractTest(unittest.TestCase):
             x=version_audit.inventory_project(root)
             self.assertEqual(x['items'][0]['declared_version'],'1.2.3')
             self.assertEqual(x['items'][0]['effective_runtime'],'UNVERIFIED')
+            self.assertTrue(x['limitations'])  # top-level only: said, not implied
+    @unittest.skipUnless(can_symlink(),'symlinks unavailable on this host')
     def test_inventory_ignores_symlink(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as ext:
             root=Path(td);target=Path(ext)/'package.json';target.write_text('{"version":"99.0.0"}')
             (root/'package.json').symlink_to(target)
             self.assertFalse(version_audit.inventory_project(root)['items'])
+    def test_inventory_reports_pyproject_gap_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/'pyproject.toml').write_text('[project]\nname="x"\nversion="1.2.3"\n')
+            item=version_audit.inventory_project(root)['items'][0]
+            if sys.version_info>=(3,11):
+                self.assertEqual(item['declared_version'],'1.2.3')
+            else:
+                # tomllib is 3.11+: a missing parser is a reportable gap, not a traceback.
+                self.assertEqual(item['parse_status'],'UNVERIFIED')
+                self.assertIn('3.11',item['parse_reason'])
     def test_semver_rejects_incomplete_version(self):
         self.assertIsNone(version_audit.SEMVER.fullmatch('2.5'))
         self.assertIsNotNone(version_audit.SEMVER.fullmatch('2.5.0-rc.1'))

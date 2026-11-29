@@ -57,7 +57,7 @@ def audit_self(root=ROOT):
                 if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root):
                     errors.append('MISSING_EVIDENCE_FILE_'+code+':'+item)
         package=(root/'crear_skill_refactor_v2.5.py').read_text(encoding='utf-8')
-        if 'release_version()' not in package or "ROOT/'VERSION.json'" not in package:
+        if 'release_version()' not in package or 'VERSION.json' not in package:
             errors.append('PACKAGER_NOT_VERSION_DRIVEN')
         runner=(root/'scripts/teseo_runner.py').read_text(encoding='utf-8')
         guard=(root/'scripts/git_guard.py').read_text(encoding='utf-8')
@@ -65,6 +65,22 @@ def audit_self(root=ROOT):
         for supported in v['guard_compatible_protocols']:
             if repr(supported) not in guard:errors.append('GUARD_PROTOCOL_MISMATCH_'+supported)
         if "pre['protocol']='teseo-v2.4'" in runner:errors.append('HIDDEN_PROTOCOL_REWRITE')
+        # Behavioural check: the guard must pass its own version gate for every
+        # declared protocol and reject an undeclared one. Matching text in the
+        # source proves nothing about what the guard accepts. Loaded from the
+        # audited tree by path: a cached "git_guard" module could be another file.
+        import importlib.util
+        loaded=importlib.util.spec_from_file_location('teseo_audit_git_guard',root/'scripts'/'git_guard.py')
+        git_guard=importlib.util.module_from_spec(loaded);loaded.loader.exec_module(git_guard)
+        for supported in v['guard_compatible_protocols']:
+            try:git_guard.check_contract({'protocol':supported,'repository':{}},'preflight')
+            except git_guard.Blocked as ex:
+                if str(ex)!='INCOMPLETE_IDENTITY':errors.append('GUARD_REJECTS_'+supported)
+            else:errors.append('GUARD_REJECTS_'+supported)
+        try:git_guard.check_contract({'protocol':'teseo-v0.0','repository':{}},'preflight')
+        except git_guard.Blocked as ex:
+            if str(ex)!='INVALID_CONTRACT_VERSION':errors.append('GUARD_ACCEPTS_UNDECLARED_PROTOCOL')
+        else:errors.append('GUARD_ACCEPTS_UNDECLARED_PROTOCOL')
     except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
         errors.append('METADATA_UNREADABLE:'+type(exc).__name__)
     return errors
@@ -99,13 +115,18 @@ def inventory_project(root):
             elif p.name=='pyproject.toml':
                 try:
                     import tomllib
-                    o=tomllib.loads(p.read_text(encoding='utf-8'))
-                    entry['declared_version']=o.get('project',{}).get('version')
-                    entry['python_constraint']=o.get('project',{}).get('requires-python')
-                except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
+                except ModuleNotFoundError:  # Python < 3.11: report the gap instead of crashing
+                    entry['parse_status']='UNVERIFIED';entry['parse_reason']='pyproject.toml needs Python 3.11+ (tomllib)'
+                else:
+                    try:
+                        o=tomllib.loads(p.read_text(encoding='utf-8'))
+                        entry['declared_version']=o.get('project',{}).get('version')
+                        entry['python_constraint']=o.get('project',{}).get('requires-python')
+                    except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
             items.append(entry)
     return {'root':str(root),'source':'STATIC_MANIFEST_EVIDENCE',
             'warning':'No executable, database, runtime or deployment is invoked. Declarations are candidates; effective versions, behavior and purpose require independent evidence.',
+            'limitations':['Top-level manifests only: nested packages (monorepos, workspaces) are not inventoried'],
             'items':items}
 
 

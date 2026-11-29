@@ -9,18 +9,25 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Arqueología top-down/bottom-up, diagramas ASCII AS-IS/AS-BUILT, segmentación y clasificación de evidencias.
 - Baseline C(P), Q(P), E(P), análisis diferencial e integral de cambios acumulados.
 - Máquina del tiempo de Git, worktrees de referencia/refactor, historia y diagnóstico.
-- Discovery pasivo sin lanzar herramientas externas detectadas y lectura confinada contra symlinks.
-- Git guard resistente al fsmonitor configurado en el repositorio y matcher de rutas por componentes.
-- Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente**, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED, y recuperación del before-image.
+- Discovery pasivo sin lanzar herramientas externas detectadas; lectura confinada que declara su nivel de confinamiento.
+- Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes.
+- Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
 
 ## Contrato verificable de versión y propósito
 
 - **Release candidato:** `2.5.0-rc.1`, fuente única `VERSION.json`; `main` sigue representando la línea anterior hasta que se acepte el PR.
-- **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`.
+- **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
 - **Capacidades reales:** `CAPABILITIES.json` separa implementado/probado, implementado limitado, documentación y pendiente.
 - **Proyectos refactorizados:** la compuerta **Version-Purpose-Compatibility** separa promesas, implementación demostrada, versión declarada, resuelta y rango compatible. Ver `references/versionado-y-proposito.md`.
+
+## Plataformas y requisitos
+
+- **Python ≥ 3.9**, sólo biblioteca estándar (`pyproject.toml` requiere 3.11+; antes se reporta como no analizado, sin fallar).
+- **`teseo_runner.py` y `git_guard.py`:** host POSIX (Linux, macOS, WSL) con git en `/usr/bin/git`, versión ≥ 2.31. En otros hosts responden `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); no degradan en silencio.
+- **`discover.py` y `environment_probe.py`:** multiplataforma. Fuera de POSIX leen con comprobaciones de ruta, más débiles, y lo declaran en `confinement`/`limitations`.
+- Los tests que necesitan POSIX se omiten **con motivo** en los demás hosts.
 
 ## Estructura
 
@@ -38,6 +45,8 @@ scripts/
   teseo_runner.py           # primitivas de edición y recuperación acotadas
   verify_invariants.py      # comparadores de invariantes observados
   evidence_graph.py         # esquema / relaciones de evidencia
+  version_audit.py          # contrato de versión/propósito de la skill
+  runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db
   adapters/                 # ejemplos tecnológicos opcionales
 tests/                      # pruebas sintéticas y adversariales
 crear_skill_refactor_v2.5.py # empaquetador reproducible
@@ -48,9 +57,13 @@ crear_skill_refactor_v2.4.py # generador original, conservado por historia
 
 ```bash
 git clone --branch feat/teseo-v2.5 https://github.com/devcicm/teseo-refactor-codebase.git
+cd teseo-refactor-codebase
+python crear_skill_refactor_v2.5.py        # genera dist/refactor-codebase/
 mkdir -p ~/.claude/skills
-cp -a teseo-refactor-codebase ~/.claude/skills/refactor-codebase
+cp -a dist/refactor-codebase ~/.claude/skills/refactor-codebase
 ```
+
+En Windows la ruta es `%USERPROFILE%\.claude\skills\`. Copiar el paquete y no el clon completo: el clon arrastraría `.git/` dentro de la skill.
 
 La versión empaquetada contiene `SKILL.md`, `VERSION.json`, `CAPABILITIES.json`, `references/`, `scripts/`, `tests/` y `MANIFEST.sha256`. También puede instalarse en `.claude/skills/refactor-codebase/` de un proyecto.
 
@@ -64,11 +77,13 @@ python crear_skill_refactor_v2.5.py
 (cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256)
 ```
 
+`MANIFEST.sha256` se calcula sobre los bytes del árbol de trabajo; `.gitattributes` fuerza LF en todas las plataformas para que un clon no introduzca deriva. El ZIP es determinista para una misma versión de Python/zlib, no entre plataformas.
+
 Para un cambio autorizado de fuentes, primero ejecutar tests y luego `python crear_skill_refactor_v2.5.py --sync-manifest`; CI **no edita** el árbol del repositorio ni hace push automático.
 
 ## Frontera de confianza / limitaciones
 
-Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images de archivos existentes; no revierte transacciones externas.
+Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad, no el contenido de cada paso. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images de archivos existentes (bytes, modo y dueño, no xattrs/ACL); no revierte transacciones externas ni recrea archivos borrados. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos.
 
 Especificación y ejemplo de contrato: [`references/gobernanza-v2.5.md`](references/gobernanza-v2.5.md).
 

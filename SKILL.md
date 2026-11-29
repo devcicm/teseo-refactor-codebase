@@ -93,8 +93,15 @@ atómico/recuperación de archivos existentes bajo contrato confiable externo.
 Cuando el entorno no permita enforcement verificable, **BLOCKED**: no habilitar
 escrituras directas como atajo.
 
+Fuera de un host POSIX (Linux, macOS, WSL) el runner y el guard responden
+`BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`), no degradan. El
+descubrimiento (`discover.py`, `environment_probe.py`) sí funciona y declara en
+`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles.
+
 La inspección pasiva no debe ejecutar ejecutables encontrados en `PATH`, hooks,
-fsmonitor, filtros o scripts del proyecto. El conjunto de invariantes se
+fsmonitor, filtros o scripts del proyecto. El guard neutraliza los filtros que el
+repo configure; `runtime_probe.py` sólo lanza `node` si se pide con `--node`. El
+conjunto de invariantes se
 verifica por contratos explícitos mediante `scripts/verify_invariants.py`;
 `VERIFIED` es específico al alcance, no equivalencia absoluta. Los vínculos
 de `scripts/evidence_graph.py` requieren fuente/hash, pero no prueban causalidad.

@@ -6,20 +6,31 @@ El contrato `RUN-CONTRACT.json` NO nace del agente que solicita escribir. Un
 coordinador con permisos distintos o una supervisión externa autoriza cada
 alcance y su caducidad. El agente recibe únicamente capacidades necesarias.
 
-- `scripts/git_guard.py`: pre/postflight observable y no mutante **de intención**;
-  evita ejecutar fsmonitor/hook externos del repositorio por su configuración.
-  No promete sandbox ni impide acceso directo a Git o al sistema de archivos.
+- `scripts/git_guard.py`: pre/postflight observable y no mutante **de intención**.
+  No ejecuta fsmonitor, hooks ni filtros (`clean`/`smudge`/`process`) configurados
+  en el repositorio: `git status` pasa los archivos sucios por su filtro `clean`,
+  así que el guard vacía por configuración cada filtro declarado y no recurre en
+  submódulos (cuya configuración vive fuera de este repo). Un objetivo dentro de
+  un submódulo se rechaza con `SUBMODULE_PATH_UNSUPPORTED`. Timeouts y fallos de
+  git terminan en `BLOCKED`, no en traceback. No promete sandbox ni impide el
+  acceso directo a Git o al sistema de archivos.
 - `scripts/teseo_runner.py`: primitiva acotada de sustitución atómica de **un
-  archivo regular ya existente** y recuperación del before-image.
-  No permite shell arbitrario, edición de `.git`, rutas escapadas, renombrados
-  cruzados ni escritura de archivos nuevos.
-- `scripts/path_policy.py`: matcher por componentes, lectura confinada POSIX
-  `dir_fd/O_NOFOLLOW`, no siguiendo enlaces simbólicos. Si la plataforma carece
-  de garantías requeridas se rechaza, no se finge aislamiento.
+  archivo regular ya existente** y recuperación del before-image, conservando el
+  modo y dueño del archivo (un ejecutable no acaba en `0600`). No permite shell
+  arbitrario, edición de `.git`, rutas escapadas, renombrados cruzados ni
+  escritura de archivos nuevos.
+- `scripts/path_policy.py`: matcher por componentes memoizado; una sola grafía
+  por ruta. Escritura confinada POSIX `dir_fd/O_NOFOLLOW`, sin seguir enlaces
+  simbólicos. La lectura ofrece dos niveles y los declara en `CONFINEMENT`:
+  `POSIX_DIRFD`, o `PATH_CHECKS` en hosts sin `dir_fd`, más débil (ver §7).
 - `scripts/verify_invariants.py`: verificación tipada de observaciones, nunca
-  equivalencia matemática de todo el sistema.
+  equivalencia matemática de todo el sistema. Implementa `exact` (estricto por
+  tipo: `1`, `1.0` y `true` son observaciones distintas), `ordered`, `unordered`,
+  `numeric_tolerance` y `resource_non_regression`. `normalized` y `schema`, que
+  `references/paridad.md` también nombra, responden `UNVERIFIED`.
 - `scripts/evidence_graph.py`: valida estructura/procedencia declarada, no la
-  veracidad de pruebas externas ni causalidad.
+  veracidad de pruebas externas ni causalidad. Un nodo sin enlaces deja el
+  grafo en `PARTIAL`: una afirmación aislada no acredita procedencia.
 
 **Frontera de confianza:** si el mismo proceso/principal puede alterar el
 contrato, los respaldos o los permisos del runner, no existe enforcement contra
@@ -55,6 +66,12 @@ impida invocaciones alternativas. Llamarlo «runner confiable» es condicional.
 caduca; editar este ejemplo no genera permiso. El runner comprueba que
 contract/state no estén dentro del worktree y que no sean escribibles por
 otros grupos, pero **no demuestra separación entre agente y coordinador**.
+`approved` sólo vale como `true` booleano; `authorizedOperations` y
+`allowedPaths` tienen que ser listas.
+
+En `allowedPaths`, `*` no cruza `/` pero **sí** casa con nombres que empiezan
+por punto (`src/*` incluye `src/.env`). `.git`, `..` y las rutas no canónicas
+(`src/./x`) se rechazan siempre.
 
 Intent `WRITE`:
 
@@ -84,6 +101,21 @@ archivo; `COMMITTED` se anota tras validación. En interrupción después de
 puede solicitar `RECOVER` si el estado coincide con el before-/after-image.
 No se borra automáticamente el árbol ni se ejecuta `git reset --hard`.
 
+Reglas del ledger que el operador debe conocer:
+
+- `ALREADY_AT_BASELINE`: hubo `PREPARED` pero el proceso murió antes de
+  reemplazar. El paso queda cerrado con una fila `RECOVER` (`noop`); para
+  reintentarlo hace falta un `stepId` nuevo.
+- `STEP_ALREADY_RECOVERED_NEW_STEP_REQUIRED`: un paso recuperado está cerrado.
+  El ledger dice `COMMITTED`, pero el archivo volvió a su before-image; repetir
+  el `WRITE` no puede responder `ALREADY_APPLIED`.
+- `LOCK_TIMEOUT` (30 s): otro runner retiene el ledger; no se espera sin límite.
+- Una última línea truncada del ledger (crash a mitad de `append`) se recorta y
+  se avisa con `LEDGER_TORN_TAIL_IGNORED`; una línea corrupta en medio es
+  `LEDGER_CORRUPT`.
+- Contrato o intent malformados, tipos inesperados, `approved` distinto de
+  `true` o `authorizedOperations` que no sea lista: `BLOCKED`, nunca traceback.
+
 ## 3. Estados, rehidratación e integridad de contexto
 
 ```text
@@ -92,12 +124,16 @@ ISSUED -> DISCOVERY -> BASELINED -> AUTHORIZED
                                      WRITE
                                        |
                                PREPARED + backup
-                                   /      \
-                              COMMITTED  INTERRUPTED
-                                  |           |
-                                VERIFY       RECOVER
-                                  |           |
-                           ACCEPT/PARTIAL    REVALIDATE
+                                   /          \
+                          COMMITTED            INTERRUPTED
+                              |                     |
+                            VERIFY                 RECOVER
+                              |                     |
+                       ACCEPT / PARTIAL         REVALIDATE
+                              |                     |
+                              +------- RECOVER ------+
+                                              |
+                            paso cerrado: reintentar exige stepId nuevo
 ```
 
 Cada reanudación revalida identidad Git, ruta, rama, HEAD, fecha y alcance.
@@ -122,8 +158,20 @@ exclusivo debe protegerlo y resolver multiagente / CAS entre procesos y hosts.
    Un test de integración real requiere sandbox y permiso explícito.
 5. Un test/evidence graph generado por el mismo ejecutor no certifica por sí
    mismo su integridad; un verificador independiente debe validar las capturas.
-6. En sistemas no POSIX o repositorios con submódulos/symlinks especiales, el
-   runner informa incompatibilidad. Nunca degradar las garantías silenciosamente.
+6. En sistemas no POSIX el runner y el guard responden `BLOCKED`
+   (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); el descubrimiento
+   funciona con comprobaciones de ruta y lo declara. Nunca degradar las
+   garantías silenciosamente. El guard no inspecciona submódulos ni recursa en
+   ellos (aplicaría su propia configuración) y rechaza objetivos dentro de uno.
+7. `RECOVER` no recrea un objetivo borrado, aunque el respaldo sea válido:
+   responde `SOURCE_CONTENT_DRIFT`.
+8. Se conservan bytes, modo y dueño; **no** xattrs, ACLs, enlaces duros ni
+   flags especiales del archivo.
+9. Límite de contenido: 2 MB por archivo, para el objetivo y la carga útil.
+10. La autorización cubre alcance y caducidad, **no el contenido**: el
+    `expectedAfterSha256` lo declara el propio agente. Un coordinador que deba
+    aprobar cada cambio retiene la escritura y contrasta ese hash antes de
+    emitir el contrato del paso.
 
 ## 5. Diferencial, integral e invariantes
 
@@ -144,3 +192,17 @@ proporcionar nodos y relaciones **como observaciones** bajo un adaptador
 opcional. Teseo deberá verificar su procedencia y no convertir puntuaciones de
 riesgo ni inferencias en autorizaciones. No impone Node ni dependencia
 obligatoria al protocolo de refactor.
+
+## 7. Plataformas y versiones
+
+| Componente | Host | Notas |
+|---|---|---|
+| `teseo_runner.py`, `git_guard.py` | POSIX con `/usr/bin/git` ≥ 2.31 | En Windows usar WSL. Fuera de POSIX: `BLOCKED` |
+| `path_policy.py` (escritura) | POSIX | `dir_fd` + `O_NOFOLLOW` |
+| `discover.py`, `environment_probe.py` | cualquier OS | `CONFINEMENT=PATH_CHECKS` fuera de POSIX |
+| `verify_invariants.py`, `evidence_graph.py`, `version_audit.py` | cualquier OS | sólo biblioteca estándar |
+
+Python ≥ 3.9. `pyproject.toml` se analiza desde 3.11 (`tomllib`); antes se
+informa como no verificado. El guard necesita git ≥ 2.31 por
+`rev-parse --path-format`. Los tests que exigen POSIX se omiten con motivo en
+los demás hosts.
