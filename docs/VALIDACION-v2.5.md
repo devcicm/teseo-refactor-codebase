@@ -1,6 +1,10 @@
-# Validación técnica — Teseo v2.5.0-rc.1
+# Validación técnica — Teseo v2.5.0-rc.2
 
 **Fecha:** 2026-11-28 (primera versión 2026-10-14). **Base:** Teseo v2.4 (original local preservado y worktree separado). **Cambios:** v2.5 en `feat/teseo-v2.5`.
+
+`rc.2` sustituye a `rc.1`: la auditoría adversaria del 2026-11-28 encontró
+defectos en el candidato y su artefacto no se sobrescribe. La licencia pasa a
+ser MIT (`LICENSE`, incluida en el paquete).
 
 ## Paridad documental
 
@@ -30,7 +34,7 @@ Antes de esta revisión la misma suite en Windows daba 16 errores.
 
 ## Identidad de versión auditada
 
-La distribución candidata se identifica en `VERSION.json` como `2.5.0-rc.1`;
+La distribución candidata se identifica en `VERSION.json` como `2.5.0-rc.2`;
 el runner usa el protocolo `teseo-v2.5`, admitido ahora explícitamente por
 `git_guard.py` junto al protocolo histórico `teseo-v2.4`. El catálogo se
 mantiene con cuenta 77 + SHA-256 y existe `CAPABILITIES.json` para separar

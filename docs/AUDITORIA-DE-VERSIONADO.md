@@ -1,6 +1,6 @@
-# Auditoría de coherencia de versiones y propósito — Teseo 2.5.0-rc.1
+# Auditoría de coherencia de versiones y propósito — Teseo 2.5.0-rc.2
 
-**Fecha:** 2026-10-14. **Alcance:** evolución candidata de la rama `feat/teseo-v2.5`; no altera `main` ni declara una release estable.
+**Fecha:** 2026-10-14; actualizada el 2026-11-28 (última sección). **Alcance:** evolución candidata de la rama `feat/teseo-v2.5`; no altera `main` ni declara una release estable.
 
 ## Contradicciones detectadas y corrección
 
@@ -48,7 +48,7 @@ La ausencia de evidencia suficiente no autoriza afirmar que una función no exis
 
 ## Proceso de promoción
 
-`2.5.0-rc.1` → auditoría y CI en PR → aceptación explícita → `2.5.0` en cambio posterior con revalidación → tag inmutable y release firmado cuando se decida publicarlo. Nunca etiquetar el commit candidato como release final sin cambios de metadatos y nueva validación.
+`2.5.0-rc.1` → auditoría adversaria en PR → `2.5.0-rc.2` (defectos corregidos; el artefacto anterior no se sobrescribe) → aceptación explícita → `2.5.0` en cambio posterior con revalidación → tag inmutable y release firmado cuando se decida publicarlo. Nunca etiquetar el commit candidato como release final sin cambios de metadatos y nueva validación.
 
 ## Límites
 
@@ -79,5 +79,7 @@ está reproducido, no inferido por lectura.
 Pendiente de decisión del titular, no corregido aquí: la autorización cubre
 alcance y caducidad pero no el contenido de cada paso; el ledger no está
 encadenado criptográficamente; `RECOVER` no recrea archivos borrados; el
-inventario `--project` sólo mira la raíz del repo; el límite de 2 MB por archivo;
-el repositorio público carece de licencia.
+inventario `--project` sólo mira la raíz del repo; el límite de 2 MB por archivo.
+
+Decidido por el titular el 2026-11-28: licencia **MIT** (`LICENSE`, incluida en
+el paquete distribuido) y candidato `2.5.0-rc.2`, que sustituye a `rc.1`.

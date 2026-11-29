@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 MANIFEST = ROOT / 'MANIFEST.sha256'
 VERSION = ROOT / 'VERSION.json'
 CAPABILITIES = ROOT / 'CAPABILITIES.json'
+LICENSE = ROOT / 'LICENSE'
 
 
 def release_version():
@@ -28,7 +29,8 @@ def release_version():
 
 
 def source_files():
-    entries = [ROOT / 'SKILL.md', VERSION, CAPABILITIES]
+    # The license travels with the package: its notice must accompany every copy.
+    entries = [ROOT / 'SKILL.md', VERSION, CAPABILITIES, LICENSE]
     for d, ext in (('references', '*.md'), ('scripts', '*.py'), ('tests', '*.py')):
         entries.extend(p for p in (ROOT / d).rglob(ext) if p.is_file() and not p.is_symlink())
     return sorted(entries, key=lambda p: p.relative_to(ROOT).as_posix())

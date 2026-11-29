@@ -1,4 +1,4 @@
-# Teseo — Refactor Codebase Skill v2.5.0-rc.1
+# Teseo — Refactor Codebase Skill v2.5.0-rc.2
 
 Skill de **refactorización incremental con trazabilidad y comprobación de contratos**, fundamentada en el barco de Teseo. Independiente del lenguaje, framework, base de datos o sistema operativo analizado.
 
@@ -16,7 +16,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 
 ## Contrato verificable de versión y propósito
 
-- **Release candidato:** `2.5.0-rc.1`, fuente única `VERSION.json`; `main` sigue representando la línea anterior hasta que se acepte el PR.
+- **Release candidato:** `2.5.0-rc.2`, fuente única `VERSION.json`; `main` sigue representando la línea anterior hasta que se acepte el PR. Sustituye a `rc.1`, cuya auditoría adversaria encontró defectos; su artefacto no se sobrescribe.
 - **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
 - **Capacidades reales:** `CAPABILITIES.json` separa implementado/probado, implementado limitado, documentación y pendiente.
@@ -89,4 +89,4 @@ Especificación y ejemplo de contrato: [`references/gobernanza-v2.5.md`](referen
 
 ## Licencia
 
-**Pendiente de elección por el titular**. Un repositorio público no implica permiso de redistribución o modificación por terceros.
+**MIT.** El texto completo está en [`LICENSE`](LICENSE) y se incluye dentro del paquete distribuido.
