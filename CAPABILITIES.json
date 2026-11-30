@@ -337,6 +337,15 @@
         "references/gobernanza-v2.5.md",
         "tests/test_v25_runner.py"
       ]
+    },
+    {
+      "id": "MODE_PARITY_AND_REPORT_FORM",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Quinto mandato v2.5.1: paridad de contrato entre modos (dry-run, impact, archivo suelto, lote) y canales (CLI, API, MCP); exito con cero comprobados es UNVERIFIED; comprobar contrato documentado antes de corregir una divergencia; verificacion acotada al paso; ejecucion solo sobre copias; forma y marcadores epistemicos del reporte. Procedimiento de agente, sin detector automatico",
+      "evidence": [
+        "references/paridad-de-modos-y-redaccion.md",
+        "SKILL.md"
+      ]
     }
   ]
 }

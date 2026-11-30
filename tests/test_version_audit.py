@@ -21,13 +21,14 @@ class VersionContractTest(unittest.TestCase):
     def test_self_consistency(self):
         self.assertEqual([],version_audit.audit_self())
     def test_metadata_is_prerelease_not_stable(self):
-        # Promovido el 2026-11-29 a release tras la ronda adversarial y la
-        # revalidacion en tres entornos; el protocolo conserva su identidad propia.
+        # 2.5.1-rc.1: candidato sobre la release 2.5.0 (quinto mandato, solo
+        # procedimiento documentado). Se promueve con aceptacion explicita; el
+        # protocolo conserva su identidad propia.
         v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
         self.assertTrue(version_audit.SEMVER.fullmatch(v['release_version']))
-        self.assertEqual(v['release_channel'],'release')
-        self.assertNotIn('-',v['release_version'])
-        self.assertEqual(v['distribution_status'],'RELEASED')
+        self.assertEqual(v['release_channel'],'release_candidate')
+        self.assertIn('-rc.',v['release_version'])
+        self.assertEqual(v['distribution_status'],'CANDIDATE_NOT_RELEASED')
         self.assertNotEqual(v['release_version'],v['protocol_version'])
     def test_canonical_catalog_immutable(self):
         v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
@@ -97,6 +98,15 @@ class VersionContractTest(unittest.TestCase):
                 # tomllib is 3.11+: a missing parser is a reportable gap, not a traceback.
                 self.assertEqual(item['parse_status'],'UNVERIFIED')
                 self.assertIn('3.11',item['parse_reason'])
+    def test_package_ships_every_reference_file(self):
+        # 2.5.0 shipped without references/cataloga-problemas.json, which
+        # SKILL.md, plantillas.md and process_trace.py --catalog rely on.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('teseo_packager',version_audit.ROOT/'crear_skill_refactor_v2.5.py')
+        packager=importlib.util.module_from_spec(spec);spec.loader.exec_module(packager)
+        shipped={p.relative_to(version_audit.ROOT).as_posix() for p in packager.source_files()}
+        refs={p.relative_to(version_audit.ROOT).as_posix() for p in (version_audit.ROOT/'references').iterdir() if p.is_file()}
+        self.assertEqual(set(),refs-shipped)
     def test_semver_rejects_incomplete_version(self):
         self.assertIsNone(version_audit.SEMVER.fullmatch('2.5'))
         self.assertIsNotNone(version_audit.SEMVER.fullmatch('2.5.0-rc.1'))

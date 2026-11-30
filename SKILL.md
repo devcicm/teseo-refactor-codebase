@@ -14,12 +14,12 @@ description: >
   contrato; se clasifican y documentan, pero no se ejecutan como refactor puro.
 ---
 
-# Refactorización de codebase (protocolo de Teseo) — v2.5.0
+# Refactorización de codebase (protocolo de Teseo) — v2.5.1-rc.1
 
 ## Identidad de version, propósito y release
 
-La fuente canónica del release es `VERSION.json` (`2.5.0`, release
-sin publicar como versión estable); el esquema de protocolo del runner es
+La fuente canónica del release es `VERSION.json` (`2.5.1-rc.1`, candidato
+sin publicar como versión estable; la última versión estable es `2.5.0`); el esquema de protocolo del runner es
 `teseo-v2.5` y es **independiente** de la versión de la distribución.
 Los 77 criterios se custodian por SHA-256 y cuenta, no por una promesa de
 77 transformadores automáticos. `CAPABILITIES.json` es el inventario
@@ -111,6 +111,34 @@ regulares existentes en POSIX y recuperación de su contenido. No provee
 transacciones multiarchivo, aislamiento de todos los procesos, recuperación
 de efectos externos ni coordinación distribuida. Los demás flujos siguen
 sujetos a aprobación, simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
+
+## Quinto mandato v2.5.1: paridad de modos, oráculo degradado y redacción
+
+Lecciones de una auditoría real; son procedimiento, no criterios nuevos ni
+cambios del runner. Detalle y ejemplos en
+`references/paridad-de-modos-y-redaccion.md`.
+
+- **Paridad de modos y canales:** un mismo contrato rige el modo real y sus
+  modos secundarios (`--dry-run`, `--impact`, archivo suelto, lote) y todos sus
+  canales (CLI, API, MCP, UI). Un ensayo no puede aceptar lo que el modo real
+  rechaza. El golden master congela cada pareja de modo y canal.
+- **Oráculo degradado:** «éxito con cero elementos comprobados» es
+  `UNVERIFIED`, no `VERIFIED`. Sin oráculo se declara `ORACLE_UNAVAILABLE`; con
+  él, prevalece sobre la heurística.
+- **Comprobar antes de corregir:** una divergencia que está documentada y
+  fijada por un test es contrato. Se corrige el observador (script de
+  auditoría, comparador), no el sistema.
+- **Alcance de la verificación:** tests acotados al paso mientras se itera;
+  la batería completa al cerrar el lote o cuando el dueño lo pida. Inspecciona
+  el plan de las herramientas que eligen tests antes de lanzarlas, porque
+  pueden escalar en silencio a la suite completa.
+- **Solo sobre copias:** onboarding, migraciones y barridos que ejecutan el
+  sistema corren sobre una copia sin remoto o un sandbox, nunca sobre el original.
+- **Redacción:** los entregables de auditoría y reporte tienen Alcance,
+  Hallazgos, Evidencia y Riesgos y remediación; cada afirmación lleva su
+  marcador (Observado, Inferencia, Propuesta, Decisión, Sin verificar); cada
+  hallazgo trae reproducción, causa, corrección, test y riesgo residual. Una
+  puntuación de calidad automática no mide forma ni riqueza.
 
 ## Líneas rojas (no negociables)
 
@@ -281,6 +309,10 @@ Primero comprender, luego congelar:
 - Congela C(P) sólo para flujos GREEN y E₀ sólo para dimensiones activas.
 - Captura outputs por canal aplicable: protocolo/API/CLI/UI/eventos/archivos/
   estado durable/integraciones, según lo que el sistema realmente exponga.
+- Captura también cada modo de la operación (ensayo, impacto, archivo suelto,
+  lote): una entrada que el modo real rechaza se congela como caso de cada
+  modo. Registra cuántos elementos comprobó cada ejecución; un baseline con
+  cero comprobados no congela C(P). Ver `references/paridad-de-modos-y-redaccion.md`.
 - Identifica nondeterminismo y define comparadores explícitos; ver paridad.md.
 - Aserciones del código: clasifícalas en contrato, invariante y test. Las de
   contrato se congelan como error observable; las de invariante no se quitan ni
@@ -304,7 +336,7 @@ rollback de código + recuperación de estado externo cuando aplique. Presenta e
 
 ### Fase 4 — Ejecución incremental
 Por paso: rehidrata contrato, verifica identidad y scope con el runner confiable del entorno (para sustituciones acotadas existe `teseo_runner.py`); registra pre-state (git/hash + E₀ activo), ejecuta el cambio mínimo en worktree autorizado,
-corre paridad y smoke test, vuelve a medir E/Q, audita archivos alterados y actualiza changelog/ledger. **Si una
+corre paridad y smoke test (acotados al paso; la batería completa al cerrar el lote o a petición del dueño), vuelve a medir E/Q, audita archivos alterados y actualiza changelog/ledger. **Si una
 dimensión activa de E cambia sin autorización, el paso falla aunque los tests
 pasen.** Si C rompe paridad: detén el cambio, diagnostica con Git y revierte exclusivamente las modificaciones atribuibles al paso y autorizadas; nunca uses `reset --hard`/`clean` como recuperación automática. Nunca actualices el golden
 master para hacer verde el cambio.
@@ -355,6 +387,12 @@ veredictos del evaluador por fase y sprint, y el inventario final de piezas
 diagramas relevantes del AS-IS y delta explícito. En refactor puro, caminos
 externamente observables se conservan; cambios internos se rastrean
 AS-IS → paso → AS-BUILT.
+
+Los entregables de auditoría y el reporte siguen la forma y los marcadores
+epistémicos de `references/paridad-de-modos-y-redaccion.md` §6: Alcance,
+Hallazgos, Evidencia y Riesgos y remediación; frases completas y cifras
+concretas; lo no verificado se dice. Cada `VERIFIED` declara su alcance y el
+oráculo que lo sostuvo.
 
 ## Gating de permisos Git (obligatorio)
 - **READ:** status, log, show, diff, blame, rev-parse, merge-base, reflog show,

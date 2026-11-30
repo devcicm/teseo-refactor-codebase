@@ -31,7 +31,8 @@ def release_version():
 def source_files():
     # The license travels with the package: its notice must accompany every copy.
     entries = [ROOT / 'SKILL.md', VERSION, CAPABILITIES, LICENSE]
-    for d, ext in (('references', '*.md'), ('scripts', '*.py'), ('tests', '*.py')):
+    # references/*.json too: the incident catalog is read by process_trace.py --catalog.
+    for d, ext in (('references', '*.md'), ('references', '*.json'), ('scripts', '*.py'), ('tests', '*.py')):
         entries.extend(p for p in (ROOT / d).rglob(ext) if p.is_file() and not p.is_symlink())
     return sorted(entries, key=lambda p: p.relative_to(ROOT).as_posix())
 

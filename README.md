@@ -1,4 +1,4 @@
-# Teseo — Refactor Codebase Skill v2.5.0
+# Teseo — Refactor Codebase Skill v2.5.1-rc.1
 
 Skill de **refactorización incremental con trazabilidad y comprobación de contratos**, fundamentada en el barco de Teseo. Independiente del lenguaje, framework, base de datos o sistema operativo analizado.
 
@@ -22,7 +22,8 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 
 ## Contrato verificable de versión y propósito
 
-- **Release:** `2.5.0`, fuente única `VERSION.json`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
+- **Release candidato:** `2.5.1-rc.1`, fuente única `VERSION.json`. Añade el quinto mandato (paridad de modos y canales, oráculo degradado, comprobar antes de corregir, alcance de la verificación, ejecución sobre copias y redacción del reporte) como procedimiento documentado en `references/paridad-de-modos-y-redaccion.md`; no cambia el protocolo, el runner, el guard ni el catálogo. La última versión estable sigue siendo `2.5.0` hasta que se acepte el candidato.
+- **Release estable anterior:** `2.5.0`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
 - **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
 - **Capacidades reales:** `CAPABILITIES.json` separa implementado/probado, implementado limitado, documentación y pendiente.
