@@ -211,3 +211,44 @@ resumen de contexto, cambio de segmento, reinicio o anomalía.
 Campos obligatorios del ledger: runId, segmento, objetivo, operación,
 identidad pre/post, rutas cambiadas, evidencia, prueba, autorización y
 resultado; nunca guardar secretos ni diffs íntegros indiscriminadamente.
+
+---
+
+## Extensión v2.5 — Evaluación externa, traza del proceso e inventario
+
+Esquema, estados y reglas en `references/evaluacion-y-observabilidad.md`;
+validación con `scripts/process_trace.py`.
+
+### TRACE-LEDGER.jsonl (una línea por evento, encadenada por hash)
+
+```json
+{"ts":"2026-11-29T10:00:00+00:00","traceId":"RUN-7","spanId":"RUN-7","event":"RUN_START","span":"RUN","role":"coordinator","hash":"..."}
+{"ts":"2026-11-29T10:00:05+00:00","traceId":"RUN-7","spanId":"FASE-4","parent":"RUN-7","event":"SPAN_START","span":"PHASE","role":"coordinator","prev":"...","hash":"..."}
+{"ts":"2026-11-29T10:12:00+00:00","traceId":"RUN-7","spanId":"GATE-L2","parent":"SPRINT-2","event":"GATE_RESULT","role":"coordinator","refs":{"gate":"compile","result":"PASS"},"prev":"...","hash":"..."}
+{"ts":"2026-11-29T10:20:00+00:00","traceId":"RUN-7","spanId":"EVAL-FASE-4","event":"EVAL_VERDICT","role":"evaluator","refs":{"verdict":"VERIFIED","phase":"4","informe":"EVALUACION-FASE-4.md"},"prev":"...","hash":"..."}
+```
+
+### INVENTARIO-PIEZAS.jsonl
+
+| pieceId | kind | state | phase | location | evidence |
+|---|---|---|---|---|---|
+| FE-15#1 | FINDING | CONFIRMED | 2 | doc: HALLAZGOS.md#fe15 | src/app.js:42 |
+| STEP-7 | STEP | APPLIED | 4 | ledger: 2 | ledger:2, parity PASS |
+| B-2 | BATCH | INTEGRATED | 4 | commit: \<OID\> | gate PASS, veredicto VERIFIED |
+| before-\<hex32\> | BACKUP | CONSUMED | 4 | backup: before-\<hex32\> | RECOVER en ledger:9 |
+
+Regla del estante: planificar sin estante vale; existir sin estante, no.
+
+### EVALUACION-FASE.md (veredicto del evaluador, en SU directorio)
+
+| Verificación re-derivada | Resultado | Referencia |
+|---|---|---|
+| Cadena del ledger y de la traza | OK / \<motivo\> | process_trace --ledger |
+| Respaldo vs expectedBefore (SHA-256) | OK / \<motivo\> | ledger:N |
+| Paridad del lote re-derivable | OK / \<motivo\> | evidence: \<id\> |
+| Inventario consistente con el ledger | OK / \<motivo\> | INVENTARIO-PIEZAS |
+
+**Veredicto:** VERIFIED / PARTIAL (brechas → piezas pendientes en el
+inventario) / BLOCKED (la fase se congela). `verdictDueAt` vencido sin
+veredicto → la fase queda `PENDING_VERIFICATION`: el baseline no avanza, el
+trabajo nuevo puede continuar.

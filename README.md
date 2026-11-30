@@ -15,6 +15,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
 - Varios agentes en worktrees paralelos: el kernel se deriva de los imports del repo (módulos a los que llega todo punto de entrada); por cambio, criticidad, span y trazas, y si dejaría el programa sin arrancar. Lo que el escaneo no ve se mide, no se oculta. Para otros lenguajes (C#, Java, Go, Rust…) hace de lector `devcicm/code-graph`, que Teseo importa o ejecuta de forma opt-in. Con eso sale el orden de integración, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
 - Aserciones del código: inventario por lenguaje, qué flag puede apagarlas en ejecución, y qué se puede tocar de ellas en un refactor puro.
+- Trazabilidad del ciclo de vida: la tarea registra su traza (spans de fases, sprints, pasos y compuertas, encadenada por hash) y el inventario de piezas (toda pieza existente con estado y ubicación); un EVALUADOR externo y sólo lectura corrobora cada sprint sin frenar el trabajo — sólo la integración espera su veredicto.
 
 ## Contrato verificable de versión y propósito
 
@@ -48,6 +49,7 @@ scripts/
   verify_invariants.py      # comparadores de invariantes observados
   evidence_graph.py         # esquema / relaciones de evidencia
   version_audit.py          # contrato de versión/propósito de la skill
+  process_trace.py          # valida la traza del proceso y el inventario de piezas
   runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db
   integration_order.py      # orden y lotes de integración para ramas en paralelo
   impact_graph.py           # kernel del repo derivado de sus imports; span y trazas de un cambio

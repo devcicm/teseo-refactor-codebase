@@ -5,6 +5,11 @@
 El contrato `RUN-CONTRACT.json` NO nace del agente que solicita escribir. Un
 coordinador con permisos distintos o una supervisión externa autoriza cada
 alcance y su caducidad. El agente recibe únicamente capacidades necesarias.
+Tres papeles, separación de deberes (`references/evaluacion-y-observabilidad.md`):
+el **coordinador** autoriza y reancla, los **ejecutores** refactorizan bajo
+contrato, y el **EVALUADOR** — un verificador externo sólo lectura — corrobora
+cada fase y sprint contra la evidencia re-derivada y emite el veredicto que
+permite avanzar. Quien ejecuta no certifica su propio trabajo.
 
 - `scripts/git_guard.py`: pre/postflight observable y no mutante **de intención**.
   No ejecuta fsmonitor, hooks ni filtros (`clean`/`smudge`/`process`) configurados
@@ -183,6 +188,14 @@ devuelve `ledgerHead` para que el coordinador lo fije fuera. Las filas
 anteriores al encadenado se admiten sólo como prefijo y se avisan con
 `LEDGER_UNCHAINED_ROWS:n`. Un coordinador exclusivo debe proteger el directorio
 de control y resolver multiagente / CAS entre procesos y hosts.
+
+El mismo mecanismo registra la **traza del proceso** (`TRACE-LEDGER.jsonl`,
+encadenada) y el **inventario de piezas** (`INVENTARIO-PIEZAS.jsonl`, toda
+pieza existente con estante y ubicación); `scripts/process_trace.py` valida
+ambos. El estado `PENDING_VERIFICATION` cubre la espera del evaluador: vencido
+`verdictDueAt` sin veredicto, el baseline verificado no avanza y el trabajo
+nuevo puede continuar — nunca se avanza sin veredicto y nunca se congela todo
+el run (`references/evaluacion-y-observabilidad.md`).
 
 ## 4. Limitaciones abiertas y restricciones de v2.5
 

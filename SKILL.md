@@ -319,9 +319,25 @@ declaradas y el acoplamiento detectado, y simula los conflictos. Cada lote pasa
 por la compuerta compilar → aserciones → reanclar. Ver
 `references/concurrencia-y-orden.md`.
 
+**Trazabilidad del proceso y evaluación externa:** cada tarea registra su
+traza (`TRACE-LEDGER.jsonl`, encadenada por hash: spans de fases, sprints,
+pasos, compuertas y veredictos, con métricas objetivas) y mantiene el
+inventario de piezas (`INVENTARIO-PIEZAS.jsonl`: toda pieza existente con
+estado y ubicación — commit, línea del ledger, respaldo, ruta o documento).
+Al cierre de cada sprint, un **EVALUADOR externo y sólo lectura** corrobora la
+evidencia re-derivable y emite veredicto; no aprueba pasos — la seguridad por
+paso ya la imponen los contratos — y no es cuello de botella: la auditoría del
+sprint N corre mientras se trabaja el N+1, y sólo la integración al baseline
+verificado espera su veredicto (`PENDING_VERIFICATION` si se vence
+`verdictDueAt`; nunca se avanza sin veredicto). Quien ejecuta no certifica su
+propio trabajo. Ver `references/evaluacion-y-observabilidad.md` y
+`scripts/process_trace.py`.
+
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,
-incidentes, bugs y decisiones, cobertura VERIFIED/PARTIAL/BLOCKED, segmentación, cambios Git por commit y límites de diagnóstico. Genera `ARQUITECTURA-AS-BUILT.md` con los mismos
+incidentes, bugs y decisiones, cobertura VERIFIED/PARTIAL/BLOCKED, segmentación, cambios Git por commit y límites de diagnóstico. El reporte incorpora los
+veredictos del evaluador por fase y sprint, y el inventario final de piezas
+(estado y ubicación de cada una). Genera `ARQUITECTURA-AS-BUILT.md` con los mismos
 diagramas relevantes del AS-IS y delta explícito. En refactor puro, caminos
 externamente observables se conservan; cambios internos se rastrean
 AS-IS → paso → AS-BUILT.

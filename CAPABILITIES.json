@@ -92,6 +92,36 @@
       ]
     },
     {
+      "id": "PROCESS_TRACE",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida y resume la traza del proceso (TRACE-LEDGER.jsonl encadenada por hash): anidamiento de spans, roles, veredictos solo del evaluador. Registro del proceso, no telemetria del programa",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/evaluacion-y-observabilidad.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "PIECE_INVENTORY",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida el inventario de piezas: toda pieza existente tiene ubicacion bien formada (commit, linea de ledger, respaldo, ruta o documento) y toda ubicacion es cruzable con el ledger y el checkout",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/evaluacion-y-observabilidad.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "EVALUATOR_ROLE",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Verificador externo solo lectura: corrobora evidencia re-derivable al cierre de fase y sprint, jamas por paso; solo la integracion al baseline espera su veredicto (PENDING_VERIFICATION si se vence verdictDueAt). Procedimiento de coordinacion: no hay ejecutor automatico del evaluador",
+      "evidence": [
+        "references/evaluacion-y-observabilidad.md",
+        "references/gobernanza-v2.5.md",
+        "references/plantillas.md"
+      ]
+    },
+    {
       "id": "KERNEL_FROM_CODE",
       "status": "TESTED_SCOPE",
       "claim": "Deriva del codigo, sin declarar carpetas, que modulos son el kernel (a los que llega casi todo punto de entrada) y da por cambio su criticidad, su span y sus trazas. Marca unusable cuando un import roto deja sin cargar a todos los puntos de entrada. Mide lo que no ve (resolution/blind_spots). Escaneo integrado: Python (ast) y JS/TS; otros lenguajes con code-graph",
