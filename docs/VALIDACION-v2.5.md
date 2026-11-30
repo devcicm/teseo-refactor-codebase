@@ -4,7 +4,9 @@
 
 `rc.2` sustituye a `rc.1`: la auditoría adversaria del 2026-11-28 encontró
 defectos en el candidato y su artefacto no se sobrescribe. La licencia pasa a
-ser MIT (`LICENSE`, incluida en el paquete).
+ser MIT (`LICENSE`, incluida en el paquete). El 2026-11-29, tras la ronda
+adversarial de enjambre y la revalidación de abajo, el candidato se promueve a
+**`2.5.0` release** (`VERSION.json`: `release` / `RELEASED`).
 
 ## Paridad documental
 

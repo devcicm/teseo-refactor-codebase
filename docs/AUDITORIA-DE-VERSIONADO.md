@@ -48,7 +48,7 @@ La ausencia de evidencia suficiente no autoriza afirmar que una función no exis
 
 ## Proceso de promoción
 
-`2.5.0-rc.1` → auditoría adversaria en PR → `2.5.0-rc.2` (defectos corregidos; el artefacto anterior no se sobrescribe) → aceptación explícita → `2.5.0` en cambio posterior con revalidación → tag inmutable y release firmado cuando se decida publicarlo. Nunca etiquetar el commit candidato como release final sin cambios de metadatos y nueva validación.
+`2.5.0-rc.1` → auditoría adversaria en PR → `2.5.0-rc.2` (defectos corregidos; el artefacto anterior no se sobrescribe) → aceptación explícita → `2.5.0` en cambio posterior con revalidación → tag inmutable y release firmado cuando se decida publicarlo. **Promoción ejecutada el 2026-11-29:** tras la ronda adversarial de enjambre (65 hallazgos documentados, 46 corregidos con sus tests) y la revalidación en tres entornos (Windows nativo, contenedor POSIX con git 2.47, WSL) más CI real, `VERSION.json` pasa a `2.5.0` / `release` / `RELEASED`. Nunca etiquetar el commit candidato como release final sin cambios de metadatos y nueva validación.
 
 ## Límites
 
