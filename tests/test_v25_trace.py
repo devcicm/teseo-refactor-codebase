@@ -13,6 +13,10 @@ T0, T1, T2, T3 = ('2026-11-29T10:00:00+00:00', '2026-11-29T10:01:00+00:00',
                   '2026-11-29T10:02:00+00:00', '2026-11-29T10:03:00+00:00')
 
 
+def root():
+    return {'ts': T0, 'traceId': 'R', 'spanId': 'R', 'event': 'RUN_START', 'span': 'RUN', 'role': 'coordinator'}
+
+
 def chain(rows):
     """Fill prev/hash like the runner does, so tests write the same wire format."""
     head = None
@@ -221,6 +225,104 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(json.loads(process.stdout)['trace']['status'], 'BLOCKED')
             process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py')], capture_output=True, text=True)
             self.assertEqual(process.returncode, 2)
+
+
+    def test_operations_declare_reference_and_location(self):
+        # Every file operation declares, at the moment it happens, which piece it
+        # serves and where the file lives.
+        def oper(**refs):
+            return {'ts': T1, 'traceId': 'R', 'spanId': 's', 'event': 'OPER', 'role': 'executor', 'refs': refs}
+        ok = oper(op='edited', pieceId='STEP-7', path='docs/AS-BUILT.md',
+                  location={'kind': 'path', 'ref': 'docs/AS-BUILT.md'})
+        self.assertEqual(pt.validate_trace(chain([root(), ok]))['status'], 'VERIFIED')
+        cases = {'no piece': {'op': 'edited', 'path': 'x', 'location': {'kind': 'path', 'ref': 'x'}},
+                 'no path': {'op': 'edited', 'pieceId': 'S', 'location': {'kind': 'path', 'ref': 'x'}},
+                 'bad op': {'op': 'moved', 'pieceId': 'S', 'path': 'x', 'location': {'kind': 'path', 'ref': 'x'}},
+                 'bad location': {'op': 'edited', 'pieceId': 'S', 'path': 'x', 'location': {'kind': 'commit', 'ref': 'zz'}}}
+        for label, refs in cases.items():
+            with self.subTest(label):
+                result = pt.validate_trace(chain([root(), oper(**refs)]))
+                self.assertEqual(result['status'], 'BLOCKED', result['problems'])
+
+    def test_incidents_are_annotated_classified_and_closed_with_cause(self):
+        def incident(refs):
+            return {'ts': T2, 'traceId': 'R', 'spanId': 'i', 'event': 'INCIDENT', 'role': 'executor', 'refs': refs}
+        catalog = {'PARIDAD', 'ENTORNO'}
+        closed = incident({'type': 'PARIDAD', 'problem': 'run.sh acabó en 0600', 'cause': 'el temporal no heredaba el modo',
+                           'solution': 'escribir con fchmod al modo del reemplazado', 'status': 'CLOSED',
+                           'pieceId': 'STEP-7'})
+        self.assertEqual(pt.validate_trace(chain([root(), closed]), catalog)['status'], 'VERIFIED')
+        open_ok = incident({'type': 'ENTORNO', 'problem': 'flaky en el CI', 'status': 'OPEN'})
+        self.assertEqual(pt.validate_trace(chain([root(), open_ok]), catalog)['status'], 'VERIFIED')
+        cases = {
+            'TYPE_NOT_IN_CATALOG': {'type': 'COSAS', 'problem': 'x', 'status': 'OPEN'},
+            'INCIDENT_WITHOUT_TYPE': {'problem': 'x', 'status': 'OPEN'},
+            'INCIDENT_WITHOUT_PROBLEM': {'type': 'PARIDAD', 'status': 'OPEN'},
+            'BAD_INCIDENT_STATUS': {'type': 'PARIDAD', 'problem': 'x', 'status': 'SOLVED'},
+            'INCIDENT_WITHOUT_SOLUTION': {'type': 'PARIDAD', 'problem': 'x', 'status': 'MITIGATED'},
+            'INCIDENT_WITHOUT_CAUSE': {'type': 'PARIDAD', 'problem': 'x', 'solution': 'y', 'status': 'CLOSED'},
+        }
+        for label, refs in cases.items():
+            with self.subTest(label):
+                result = pt.validate_trace(chain([root(), incident(refs)]), catalog)
+                self.assertEqual(result['status'], 'BLOCKED', result['problems'])
+                self.assertTrue(any(label in p for p in result['problems']), result['problems'])
+
+    def test_patterns_surface_in_the_summary(self):
+        def incident(kind, status='CLOSED'):
+            return {'ts': T2, 'traceId': 'R', 'spanId': f'i{kind}{status}', 'event': 'INCIDENT', 'role': 'executor',
+                    'refs': {'type': kind, 'problem': 'x', 'cause': 'y', 'solution': 'z', 'status': status}}
+        events = [root(), incident('PARIDAD'), incident('PARIDAD'), incident('ENTORNO'),
+                  incident('ENTORNO', 'OPEN')]
+        result = pt.validate_trace(chain(events), {'PARIDAD', 'ENTORNO'})
+        self.assertEqual(result['incidents']['by_type'], {'PARIDAD': 2, 'ENTORNO': 2})
+        self.assertEqual(result['incidents']['recurring_types'], ['ENTORNO', 'PARIDAD'])
+        self.assertEqual(result['incidents']['open'], 1)  # the vigilated list for the next retrospective
+
+    def test_the_catalog_itself_is_validated(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            good = d / 'catalog.json'
+            good.write_text(json.dumps({'types': [{'id': 'PARIDAD', 'nombre': 'n', 'prevencion': 'p'}]}), encoding='utf-8')
+            self.assertEqual(pt.load_catalog(good), {'PARIDAD'})
+            for label, text in (('no types', '{"types": []}'),
+                                ('incomplete type', '{"types": [{"id": "X", "nombre": "n"}]}'),
+                                ('duplicate id', '{"types": [{"id": "X", "nombre": "n", "prevencion": "p"},'
+                                                 '{"id": "X", "nombre": "n", "prevencion": "p"}]}')):
+                with self.subTest(label):
+                    bad = d / 'bad.json'
+                    bad.write_text(text, encoding='utf-8')
+                    with self.assertRaisesRegex(pt.ContractError, 'BAD_CATALOG'):
+                        pt.load_catalog(bad)
+
+    def test_cli_checks_incident_types_against_the_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            catalog = d / 'catalog.json'
+            catalog.write_text(json.dumps({'types': [{'id': 'PARIDAD', 'nombre': 'n', 'prevencion': 'p'}]}), encoding='utf-8')
+            def trace_with_type(type_id):
+                path = d / f'trace-{type_id}.jsonl'
+                write_jsonl(path, chain([root(), {'ts': T1, 'traceId': 'R', 'spanId': 'i', 'event': 'INCIDENT',
+                                                  'role': 'executor',
+                                                  'refs': {'type': type_id, 'problem': 'x', 'status': 'OPEN'}}]))
+                return path
+            process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py'), '--trace',
+                                      str(trace_with_type('PARIDAD')), '--catalog', str(catalog)],
+                                     capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            report = json.loads(process.stdout)
+            self.assertEqual(report['trace']['incidents']['by_type'], {'PARIDAD': 1})
+            process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py'), '--trace',
+                                      str(trace_with_type('COSAS')), '--catalog', str(catalog)],
+                                     capture_output=True, text=True)
+            self.assertEqual(process.returncode, 1)
+            self.assertTrue(any('TYPE_NOT_IN_CATALOG' in p for p in json.loads(process.stdout)['trace']['problems']))
+            bad = d / 'bad.json'
+            bad.write_text('{"types": [{"id": "X"}]}', encoding='utf-8')
+            process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py'), '--trace',
+                                      str(trace_with_type('PARIDAD')), '--catalog', str(bad)],
+                                     capture_output=True, text=True)
+            self.assertEqual((process.returncode, json.loads(process.stdout)['reason']), (2, 'BAD_CATALOG'))
 
 
 if __name__ == '__main__':

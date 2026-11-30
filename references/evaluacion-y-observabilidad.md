@@ -97,11 +97,22 @@ se detecta igual que en el ledger.
 ```
 
 - Eventos: `RUN_START`, `SPAN_START`, `SPAN_END`, `GATE_RESULT`,
-  `EVAL_VERDICT`, `REHYDRATE`, `INCIDENT`. Tipos de span: `RUN`, `PHASE`,
-  `SPRINT`, `STEP`, `GATE`, `EVAL`.
+  `EVAL_VERDICT`, `REHYDRATE`, `INCIDENT`, `OPER`. Tipos de span: `RUN`,
+  `PHASE`, `SPRINT`, `STEP`, `GATE`, `EVAL`.
 - Roles: `executor`, `coordinator`, `evaluator`. Un veredicto firmado por un
   `executor` es `VERDICT_NOT_INDEPENDENT`: ése es justamente el hallazgo que
   el papel existe para evitar.
+- **Toda operación sobre archivos — creación, edición, modificación — se
+  declara como `OPER` en el momento de hacerse**, con la pieza a la que
+  sirve, la ruta y la ubicación bien formada. Sin pieza o sin estante es
+  `BLOCKED`: ninguna operación sin referencia. Las mutaciones de código
+  además quedan en el ledger; la traza las enlaza por línea, no las duplica.
+- **Los problemas se anotan como `INCIDENT`**: tipo del catálogo, problema,
+  causa raíz y solución aplicada, con estado (`OPEN`, `MITIGATED`, `CLOSED`,
+  `PREVENTED`). Cerrar sin causa o mitigar sin solución es `BLOCKED`. El
+  resumen cuenta por tipo y marca los tipos recurrentes — la materia prima de
+  la mejora continua (DMAIC, 5S, Kaizen):
+  `references/cataloga-problemas.md`.
 - Dos registros, una verdad: `ledger.jsonl` es la fuente de verdad de las
   **mutaciones de archivos**; la traza registra el **proceso** y referencia el
   ledger por número de línea (ubicable). Nunca duplicar la mutación en la
@@ -154,7 +165,8 @@ existir, su `op` debe corresponder al estado y su `stepId` a la pieza),
 ```bash
 python scripts/process_trace.py --trace TRACE-LEDGER.jsonl \
   --inventory INVENTARIO-PIEZAS.jsonl \
-  --ledger /control/ledger.jsonl --root <worktree>
+  --ledger /control/ledger.jsonl --root <worktree> \
+  --catalog references/cataloga-problemas.json
 ```
 
 Salida: `VERIFIED` / `PARTIAL` / `BLOCKED` por parte, con problemas

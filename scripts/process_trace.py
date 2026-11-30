@@ -25,7 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from path_policy import components, Denied
 from teseo_runner import row_digest  # one canonical form for both chains (D-01)
 
-EVENTS = {'RUN_START', 'SPAN_START', 'SPAN_END', 'GATE_RESULT', 'EVAL_VERDICT', 'REHYDRATE', 'INCIDENT'}
+EVENTS = {'RUN_START', 'SPAN_START', 'SPAN_END', 'GATE_RESULT', 'EVAL_VERDICT', 'REHYDRATE', 'INCIDENT',
+          'OPER'}
+OPERATIONS = {'created', 'edited', 'modified'}
+INCIDENT_STATUSES = {'OPEN', 'MITIGATED', 'CLOSED', 'PREVENTED'}
 SPAN_KINDS = {'RUN', 'PHASE', 'SPRINT', 'STEP', 'GATE', 'EVAL'}
 ROLES = {'executor', 'coordinator', 'evaluator'}
 VERDICTS = {'VERIFIED', 'PARTIAL', 'BLOCKED'}
@@ -79,7 +82,7 @@ def read_events(path):
     return rows, warnings
 
 
-def validate_trace(rows):
+def validate_trace(rows, catalog=None):
     """Chain, roles and span nesting of a process trace."""
     problems, warnings = [], []
     head = None
@@ -163,6 +166,42 @@ def validate_trace(rows):
             refs = row.get('refs', {})
             if not isinstance(refs, dict) or not refs.get('gate') or refs.get('result') not in ('PASS', 'FAIL', 'BLOCKED'):
                 problems.append(f'{tag}:INCOMPLETE_GATE')
+        elif event == 'OPER':
+            # Every file operation declares, at the moment it happens, what piece it
+            # belongs to and where the file lives: no operation without a shelf slot.
+            refs = row.get('refs', {})
+            if not isinstance(refs, dict):
+                problems.append(f'{tag}:INCOMPLETE_OPERATION')
+                continue
+            if refs.get('op') not in OPERATIONS:
+                problems.append(f'{tag}:BAD_OPERATION')
+            if not isinstance(refs.get('pieceId'), str) or not refs['pieceId']:
+                problems.append(f'{tag}:OPERATION_WITHOUT_PIECE')
+            if not isinstance(refs.get('path'), str) or not refs['path']:
+                problems.append(f'{tag}:OPERATION_WITHOUT_PATH')
+            problem = _location(tag, {'location': refs.get('location')})
+            if problem:
+                problems.append(problem)
+        elif event == 'INCIDENT':
+            # Annotate the problem, its root cause and the solution applied,
+            # classified by catalog type so patterns surface (mejora continua).
+            refs = row.get('refs', {})
+            if not isinstance(refs, dict):
+                problems.append(f'{tag}:INCOMPLETE_INCIDENT')
+                continue
+            if not isinstance(refs.get('type'), str) or not refs['type']:
+                problems.append(f'{tag}:INCIDENT_WITHOUT_TYPE')
+            elif catalog is not None and refs['type'] not in catalog:
+                problems.append(f"{tag}:TYPE_NOT_IN_CATALOG:{refs['type']}")
+            if not isinstance(refs.get('problem'), str) or not refs['problem']:
+                problems.append(f'{tag}:INCIDENT_WITHOUT_PROBLEM')
+            status = refs.get('status')
+            if status not in INCIDENT_STATUSES:
+                problems.append(f'{tag}:BAD_INCIDENT_STATUS')
+            if status != 'OPEN' and (not isinstance(refs.get('solution'), str) or not refs['solution']):
+                problems.append(f'{tag}:INCIDENT_WITHOUT_SOLUTION')
+            if status in ('CLOSED', 'PREVENTED') and (not isinstance(refs.get('cause'), str) or not refs['cause']):
+                problems.append(f'{tag}:INCIDENT_WITHOUT_CAUSE')
     if root is None:
         warnings.append('NO_ROOT')
     still_open = sorted(set(started) - set(ended_at))
@@ -175,9 +214,17 @@ def validate_trace(rows):
         by_kind.setdefault(kind, 0)
         by_kind[kind] += 1
     problems.sort()
+    incidents = [{'type': r.get('refs', {}).get('type'), 'status': r.get('refs', {}).get('status'),
+                  'span': r.get('spanId')} for r in rows if r.get('event') == 'INCIDENT' and isinstance(r.get('refs'), dict)]
+    by_type = {}
+    for incident in incidents:
+        by_type[incident['type']] = by_type.get(incident['type'], 0) + 1
+    recurring = sorted(t for t, n in by_type.items() if n >= 2)
     return {'status': 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED',
             'events': len(rows), 'spans': by_kind, 'durations_seconds': durations,
             'verdicts': verdicts, 'spans_open': still_open,
+            'incidents': {'total': len(incidents), 'by_type': by_type,
+                          'recurring_types': recurring, 'open': sum(1 for i in incidents if i['status'] == 'OPEN')},
             'problems': problems, 'warnings': warnings}
 
 
@@ -193,7 +240,7 @@ def _ancestor(span, parents, target):
 
 def _location(index, row):
     """The location of a piece, well formed. (kind, ref) or a problem tag."""
-    location = row.get('location')
+    location = row.get('location') if isinstance(row, dict) else None
     if not isinstance(location, dict) or location.get('kind') not in LOCATION_KINDS:
         return f'{index}:MISSING_OR_UNKNOWN_LOCATION'
     kind, ref = location['kind'], location.get('ref')
@@ -283,21 +330,42 @@ def validate_inventory(rows, ledger=None, root=None):
             'pieces': len(rows), 'problems': problems, 'warnings': warnings}
 
 
+def load_catalog(path):
+    """Type ids of the incident catalog: references/cataloga-problemas.json."""
+    document = json.loads(Path(path).read_text(encoding='utf-8'))
+    types = document.get('types') if isinstance(document, dict) else None
+    if not isinstance(types, list) or not types:
+        raise ContractError('BAD_CATALOG')
+    ids = set()
+    for entry in types:
+        if (not isinstance(entry, dict)
+                or not isinstance(entry.get('id'), str) or not entry['id']
+                or not isinstance(entry.get('nombre'), str) or not entry['nombre']
+                or not isinstance(entry.get('prevencion'), str) or not entry['prevencion']):
+            raise ContractError('BAD_CATALOG')
+        if entry['id'] in ids:
+            raise ContractError('BAD_CATALOG')
+        ids.add(entry['id'])
+    return ids
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--trace', help='TRACE-LEDGER.jsonl: the process trace of the run')
     ap.add_argument('--inventory', help='INVENTARIO-PIEZAS.jsonl: every piece with state and location')
     ap.add_argument('--ledger', help='mutation ledger of the run, to cross-check ledger line locations')
     ap.add_argument('--root', help='checkout to verify path locations against')
+    ap.add_argument('--catalog', help='incident type catalog (cataloga-problemas.json): INCIDENT types must be declared here')
     a = ap.parse_args()
     if not a.trace and not a.inventory:
         ap.error('specify --trace and/or --inventory')
     try:
         result = {}
         statuses = []
+        catalog = load_catalog(a.catalog) if a.catalog else None
         if a.trace:
             rows, warnings = read_events(a.trace)
-            result['trace'] = validate_trace(rows)
+            result['trace'] = validate_trace(rows, catalog)
             result['trace']['warnings'] += warnings
             statuses.append(result['trace']['status'])
         if a.inventory:

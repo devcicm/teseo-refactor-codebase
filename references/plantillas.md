@@ -226,6 +226,19 @@ validación con `scripts/process_trace.py`.
 {"ts":"2026-11-29T10:00:05+00:00","traceId":"RUN-7","spanId":"FASE-4","parent":"RUN-7","event":"SPAN_START","span":"PHASE","role":"coordinator","prev":"...","hash":"..."}
 {"ts":"2026-11-29T10:12:00+00:00","traceId":"RUN-7","spanId":"GATE-L2","parent":"SPRINT-2","event":"GATE_RESULT","role":"coordinator","refs":{"gate":"compile","result":"PASS"},"prev":"...","hash":"..."}
 {"ts":"2026-11-29T10:20:00+00:00","traceId":"RUN-7","spanId":"EVAL-FASE-4","event":"EVAL_VERDICT","role":"evaluator","refs":{"verdict":"VERIFIED","phase":"4","informe":"EVALUACION-FASE-4.md"},"prev":"...","hash":"..."}
+{"ts":"2026-11-29T10:14:00+00:00","traceId":"RUN-7","spanId":"STEP-7","event":"OPER","role":"executor","refs":{"op":"edited","pieceId":"STEP-7","path":"docs/ARQUITECTURA-AS-BUILT.md","location":{"kind":"path","ref":"docs/ARQUITECTURA-AS-BUILT.md"}},"prev":"...","hash":"..."}
+{"ts":"2026-11-29T10:16:00+00:00","traceId":"RUN-7","spanId":"STEP-7","event":"INCIDENT","role":"executor","refs":{"type":"PARIDAD","problem":"run.sh acabó en 0600","cause":"el temporal no heredaba el modo","solution":"fchmod al modo del reemplazado","status":"CLOSED","pieceId":"STEP-7"},"prev":"...","hash":"..."}
+
+### INCIDENTARIOS (catálogo: references/cataloga-problemas.json)
+
+| Tipo | Incidentes | Recurrente | Prevención vigente | Mejora propuesta |
+|---|---|---|---|---|
+| PARIDAD | 2 | sí | modo/dueño conservados; exact estricto | \<changeset verificado\> |
+| ENTORNO | 1 | no | encoding explícito; .gitattributes LF | — |
+
+Retrospectiva del sprint: revisar `incidents.by_type` y `recurring_types` del
+resumen; cada mejora entra pequeña y verificada (Kaizen), y un tipo cerrado sin
+causa raíz no cuenta como cerrado (DMAIC).
 ```
 
 ### INVENTARIO-PIEZAS.jsonl

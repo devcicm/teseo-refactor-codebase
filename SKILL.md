@@ -331,7 +331,11 @@ sprint N corre mientras se trabaja el N+1, y sólo la integración al baseline
 verificado espera su veredicto (`PENDING_VERIFICATION` si se vence
 `verdictDueAt`; nunca se avanza sin veredicto). Quien ejecuta no certifica su
 propio trabajo. Ver `references/evaluacion-y-observabilidad.md` y
-`scripts/process_trace.py`.
+`scripts/process_trace.py`. Toda operación sobre archivos declara pieza y
+ubicación en el momento de hacerse (`OPER`), y todo problema se anota como
+`INCIDENT` clasificado por el catálogo de tipos con su causa y su solución
+aplicada — los tipos recurrentes alimentan la retrospectiva del sprint
+(DMAIC, 5S, Kaizen; `references/cataloga-problemas.md`).
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

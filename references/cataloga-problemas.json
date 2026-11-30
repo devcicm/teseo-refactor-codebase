@@ -1,0 +1,78 @@
+{
+  "version": "teseo-problemas-v1",
+  "method": "references/cataloga-problemas.md",
+  "types": [
+    {
+      "id": "PARIDAD",
+      "nombre": "Cambio no querido del contrato observable",
+      "prevencion": "Congelar C(P) antes de tocar; comparadores estrictos por tipo; conservar metadatos (modo, dueño) en cada sustitución; un paso recuperado queda cerrado.",
+      "ejemplo": "WRITE dejaba run.sh en 0600 y RECOVER no restauraba el modo (auditoria 2026-11-28); ALREADY_APPLIED falso tras RECOVER."
+    },
+    {
+      "id": "VERIFICACION",
+      "nombre": "Verificador más laxo que el contrato",
+      "prevencion": "exact estricto por tipo JSON; nodo de evidencia sin enlaces es PARTIAL; comparador desconocido nunca es verde; el FAIL critico bloquea.",
+      "ejemplo": "exact daba VERIFIED entre 1 y true; el evidence graph daba VERIFIED sin ninguna arista."
+    },
+    {
+      "id": "ALCANCE",
+      "nombre": "Operacion fuera del alcance o con identidad equivocada",
+      "prevencion": "Matcher por componentes (* no cruza /); preflight y postflight por paso; HEAD y gitDir anclados; objetivo en submodulo rechazado.",
+      "ejemplo": "src/*.py sobrematcheaba src/private/secret.py; dirty fuera de alcance solo detectado en postflight."
+    },
+    {
+      "id": "ENTORNO",
+      "nombre": "Deriva del sobre operacional E(P)",
+      "prevencion": ".gitattributes fuerza LF; encoding explicito en toda E/S; fuera de POSIX BLOCKED, nunca degradar; los flags que apagan aserciones son dimension de E(P).",
+      "ejemplo": "Un clon con autocrlf=true rompia MANIFEST para siempre; cp1252 hacia ilegible un golden master UTF-8 valido."
+    },
+    {
+      "id": "CONCURRENCIA",
+      "nombre": "Escritores sin coordinacion",
+      "prevencion": "Lock del ledger y lock del worktree; dependsOn para ordenar pasos; integracion por lotes con compuerta; locks locales: entre maquinas coordina el coordinador.",
+      "ejemplo": "Dos coordinadores con ledgers distintos perdian silenciosamente una escritura con ambos ledgers diciendo COMMITTED."
+    },
+    {
+      "id": "REGISTRO",
+      "nombre": "Evidencia del proceso fragil, incompleta o falsa",
+      "prevencion": "Ledger y traza encadenados por hash; ledgerHead fijado fuera; toda cifra de un informe medida, no recordada; el inventario exige estante a toda pieza existente.",
+      "ejemplo": "VALIDACION decia 29/29 cuando la suite tenia 36; una linea truncada dejaba el ledger ilegible para siempre."
+    },
+    {
+      "id": "CONTRATO",
+      "nombre": "Autorizacion malformada o mas debil de lo declarado",
+      "prevencion": "Formas estrictas: approved solo true booleano, listas obligatorias, malformado es BLOCKED nunca traceback; stepApproval vincula paso, ruta y hash; la autorizacion cubre alcance y caducidad, no contenido.",
+      "ejemplo": "\"approved\": \"false\" autorizaba; authorizedOperations \"UNAUTHORIZED_RECOVER\" autorizaba por subcadena."
+    },
+    {
+      "id": "HERRAMIENTA",
+      "nombre": "Defecto en las herramientas de la propia skill",
+      "prevencion": "Verificar comportamiento, no texto del fuente; medir el punto ciego (resolution/blind_spots); reproducir con una sonda antes de corregir; el arreglo lleva su test de regresion.",
+      "ejemplo": "diff.external=false fingia desactivar el diff externo (git ejecutaba un programa llamado \"false\"); el resolver por regex perdia imports multilinea."
+    },
+    {
+      "id": "SEGURIDAD",
+      "nombre": "El repo analizado ejecuta o filtra algo",
+      "prevencion": "Comandos que pintan parches llevan --no-ext-diff --no-textconv; fsmonitor, hooks y filtros neutralizados; secretos nunca al reporte.",
+      "ejemplo": "git status del guard ejecutaba los filtros clean y process del repo (mecanismo de git-lfs), tambien dentro de submodulos."
+    },
+    {
+      "id": "DEPENDENCIA",
+      "nombre": "Import roto o dependencia cambiada",
+      "prevencion": "Grafo de imports y punteria en la punta de la rama (unusable); dependsOn entre pasos; dependencias nunca en el mismo changeset que el refactor; compile en la compuerta de cada lote.",
+      "ejemplo": "Borrar kernel/config.py dejaba de cargar todos los puntos de entrada; pyproject.toml reventaba el inventario en Python < 3.11."
+    },
+    {
+      "id": "PROCESO",
+      "nombre": "El flujo mismo falla: falta de evidencia, verificacion o orden",
+      "prevencion": "EVALUADOR externo por fase y sprint; gates en fronteras, nunca por paso; re-derivacion en vez de confianza; toda pieza con estante y ubicacion.",
+      "ejemplo": "gobernanza exigia un verificador independiente que no existia como papel; el reporte citaba CI remoto 'por verificar' estando en verde."
+    },
+    {
+      "id": "DOCUMENTACION",
+      "nombre": "Afirmacion sin implementacion o sin prueba",
+      "prevencion": "CAPABILITIES.json separa probado, limitado, documentado y no implementado; todo claim con evidencia y test; los documentos heredados conservan su procedencia.",
+      "ejemplo": "paridad.md listaba 7 comparadores y existian 5; CAPABILITIES omitia tres scripts, uno de ellos el unico que ejecutaba programas."
+    }
+  ]
+}

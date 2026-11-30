@@ -92,6 +92,27 @@
       ]
     },
     {
+      "id": "OPERATION_REFS",
+      "status": "TESTED_SCOPE",
+      "claim": "Toda operacion sobre archivos se anota en la traza como OPER en el momento de hacerse, con pieza, ruta y ubicacion bien formada; sin ellas es BLOCKED",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/cataloga-problemas.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "INCIDENT_CATALOG",
+      "status": "TESTED_SCOPE",
+      "claim": "Incidentes con tipo del catalogo, problema, causa y solucion; el resumen cuenta por tipo y marca los recurrentes. La metodologia DMAIC/5S/Kaizen es procedimiento: no hay calculo de sigma",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/cataloga-problemas.json",
+        "references/cataloga-problemas.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
       "id": "PROCESS_TRACE",
       "status": "TESTED_SCOPE",
       "claim": "Valida y resume la traza del proceso (TRACE-LEDGER.jsonl encadenada por hash): anidamiento de spans, roles, veredictos solo del evaluador. Registro del proceso, no telemetria del programa",
