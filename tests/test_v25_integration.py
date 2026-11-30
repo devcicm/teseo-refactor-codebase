@@ -46,6 +46,8 @@ KERNEL_BRANCHES = {
     'feat/kernel-edit': {'kernel/engine.py': 'from .config import load\n\n\ndef run():\n    return load() or 1\n'},
     'feat/breaks': {'kernel/config.py': None},               # the file disappears: the imports break
     'feat/ui': {'ui/window.py': 'import kernel\n\n\nx = 1\n'},
+    'feat/rename-sym': {'kernel/engine.py': 'from .config import load\n\n\ndef start():\n    return load()\n',
+                        'kernel/__init__.py': 'from .engine import start\nfrom .config import load\n'},
 }
 
 
@@ -182,10 +184,23 @@ class KernelDerived(unittest.TestCase):
         self.assertEqual((kernel_edit['criticality'], kernel_edit['kernel_files']), ('KERNEL', ['kernel/engine.py']))
         self.assertEqual(kernel_edit['span']['entrypoints'], 2)
         self.assertIn('KERNEL: kernel/engine.py reached by 2 of 2 entry modules', plan['reasons']['feat/kernel-edit'])
-        # Both kernel-touching branches are critical; ties order by name.
-        self.assertEqual(plan['order'][:2], ['feat/breaks', 'feat/kernel-edit'])
+        # All kernel-touching branches are critical; ties order by name.
+        self.assertEqual(plan['order'][:3], ['feat/breaks', 'feat/kernel-edit', 'feat/rename-sym'])
         self.assertEqual(plan['batches'][0], ['feat/breaks'])
         self.assertEqual(plan['batches'][1], ['feat/kernel-edit'])
+        self.assertEqual(plan['batches'][2], ['feat/rename-sym'])
+
+    def test_a_renamed_symbol_is_a_reference_break(self):
+        # The module still resolves, but cli.py imports a name the branch no longer
+        # exports: caught before the compiler, as a candidate.
+        plan = integration_order.plan(self.repo, self.base, KERNEL_BRANCHES)
+        renamed = plan['impact']['feat/rename-sym']
+        self.assertEqual(renamed['criticality'], 'BREAKS_REFERENCE')
+        self.assertTrue(renamed['symbol_checks'])
+        self.assertEqual(renamed['broken_references'],
+                         [{'module': 'kernel/__init__.py', 'symbol': 'run', 'consumers': ['cli.py']}])
+        self.assertFalse(renamed['unusable'])  # the imports still resolve: nothing stops loading
+        self.assertTrue(any('compile will tell' in note for note in plan['reasons']['feat/rename-sym']))
 
     def test_a_branch_that_breaks_a_kernel_import_leaves_the_program_unusable(self):
         plan = integration_order.plan(self.repo, self.base, KERNEL_BRANCHES)
@@ -201,7 +216,8 @@ class KernelDerived(unittest.TestCase):
         ui = plan['impact']['feat/ui']
         self.assertEqual((ui['criticality'], ui['span']['entrypoints'], ui['span']['of']), ('SHARED', 1, 2))
         self.assertEqual(ui['trace'][0]['chain'], ['main.py', 'ui/__init__.py', 'ui/window.py'])
-        self.assertEqual(plan['batches'], [['feat/breaks'], ['feat/kernel-edit'], ['feat/ui']])
+        self.assertEqual(plan['batches'],
+                         [['feat/breaks'], ['feat/kernel-edit'], ['feat/rename-sym'], ['feat/ui']])
 
     def test_declared_core_paths_add_to_the_derived_kernel(self):
         core_file = Path(self.temp.name) / 'core.txt'
@@ -212,10 +228,12 @@ class KernelDerived(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         plan = json.loads(process.stdout)
         self.assertEqual(plan['impact']['feat/ui']['kernel_files'], ['ui/window.py'])  # declared, not derived
-        # Now feat/ui is critical too: every kernel-touching branch integrates
-        # first and alone, ties broken by name.
-        self.assertEqual(plan['order'], ['feat/breaks', 'feat/kernel-edit', 'feat/ui'])
-        self.assertEqual(plan['batches'], [['feat/breaks'], ['feat/kernel-edit'], ['feat/ui']])
+        # Now feat/ui is critical too. Ties break by coupling: feat/ui touches no
+        # file another branch touches, so it goes before the kernel-edit/rename
+        # pair that both change kernel/engine.py. Every kernel-touching branch
+        # still integrates first and alone.
+        self.assertEqual(plan['order'], ['feat/breaks', 'feat/ui', 'feat/kernel-edit', 'feat/rename-sym'])
+        self.assertEqual(plan['batches'], [['feat/breaks'], ['feat/ui'], ['feat/kernel-edit'], ['feat/rename-sym']])
         self.assertIn('declared core: ui/window.py', plan['reasons']['feat/ui'])
 
     def test_an_external_graph_replaces_the_import_scan(self):

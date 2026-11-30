@@ -92,6 +92,46 @@
       ]
     },
     {
+      "id": "BREAKS_REFERENCE",
+      "status": "TESTED_SCOPE",
+      "claim": "Detecta simbolos que una rama deja de exportar mientras otro modulo los importa por nombre (Python via ast, JS/TS por regex, simbolos de code-graph cuando el grafo los trae). Candidato que prioriza la compuerta: dispatch dinamico, getattr y star-imports son invisibles",
+      "evidence": [
+        "scripts/impact_graph.py",
+        "scripts/integration_order.py",
+        "tests/test_v25_impact.py",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "GATE_RUNNER",
+      "status": "TESTED_SCOPE",
+      "claim": "Ejecuta la compuerta bajo contrato: solo argv literal del coordinador, timeout obligatorio, locks de ledger y worktree tomados, resultado y hash de salida en el ledger encadenado. Modo plan que no ejecuta. El baseline nunca avanza aqui",
+      "evidence": [
+        "scripts/gate_runner.py",
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_gate.py"
+      ]
+    },
+    {
+      "id": "GATE_SANDBOX",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "La compuerta no es un sandbox OS: un build hace lo que un build hace. Se garantiza que comandos, donde, con que timeout y la cadena de evidencia; el aislamiento lo aporta el propio argv (por ejemplo un contenedor)",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "scripts/gate_runner.py"
+      ]
+    },
+    {
+      "id": "RUNTIME_TELEMETRY",
+      "status": "TESTED_SCOPE",
+      "claim": "Importa un volcado de spans OTel (solo code.* y build.id/service.version; los demas atributos no se leen) y produce aristas runtime vs estaticas, cobertura de flujos por archivo y pin de build. Muestreo: ausencia de span no es ausencia de dependencia. Observacion, nunca autorizacion",
+      "evidence": [
+        "scripts/telemetry.py",
+        "references/telemetria-runtime.md",
+        "tests/test_v25_telemetry.py"
+      ]
+    },
+    {
       "id": "OPERATION_REFS",
       "status": "TESTED_SCOPE",
       "claim": "Toda operacion sobre archivos se anota en la traza como OPER en el momento de hacerse, con pieza, ruta y ubicacion bien formada; sin ellas es BLOCKED",

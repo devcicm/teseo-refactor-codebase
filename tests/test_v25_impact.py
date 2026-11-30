@@ -218,6 +218,35 @@ class KernelTests(unittest.TestCase):
         bare['edges'] = [e for e in bare['edges'] if not e.get('external')]
         self.assertEqual(impact_graph.Graph.from_code_graph(bare).resolution['external'], 0)
 
+    def test_a_renamed_symbol_that_others_import_is_a_reference_break(self):
+        before = impact_graph.Graph(PY_APP)
+        tip = dict(PY_APP)
+        tip['kernel/engine.py'] = 'from .config import load\n\n\ndef start():\n    return load()\n'
+        tip['kernel/__init__.py'] = 'from .engine import start\nfrom .config import load\n'
+        broken, evaluated = impact_graph.broken_references(before, impact_graph.Graph(tip))
+        self.assertTrue(evaluated)
+        # main.py uses kernel.run() through the module object: attribute access is
+        # invisible to this heuristic (documented); the from-importer is caught.
+        self.assertEqual([(b['module'], b['symbol'], b['consumers']) for b in broken],
+                         [('kernel/__init__.py', 'run', ['cli.py'])])
+        # Renaming AND updating every consumer is not a break.
+        fixed = dict(tip)
+        fixed['cli.py'] = 'from kernel import start\nimport lib.io\n\n\nif __name__ == "__main__":\n    start()\n'
+        fixed['main.py'] = 'import kernel\nimport ui\n\n\nif __name__ == "__main__":\n    kernel.start()\n'
+        broken, evaluated = impact_graph.broken_references(before, impact_graph.Graph(fixed))
+        self.assertEqual((broken, evaluated), ([], True))
+
+    def test_dunder_all_overrides_the_symbol_surface(self):
+        tree = with_change(PY_APP, 'kernel/engine.py',
+                           'from .config import load\n\n__all__ = ["run"]\n\n\ndef run():\n    return load()\n\n\ndef hidden():\n    return 1\n')
+        graph = impact_graph.Graph(tree)
+        self.assertEqual(graph.exported['kernel/engine.py'], {'run'})
+
+    def test_a_graph_without_sources_cannot_check_symbols(self):
+        graph = impact_graph.Graph.from_edges([['a.py', 'b.py']])
+        self.assertFalse(graph.has_symbols)
+        self.assertEqual(impact_graph.broken_references(graph, graph), ([], False))
+
     @unittest.skipUnless(shutil.which('node'), 'needs node on PATH')
     def test_the_code_graph_runner_is_opt_in_and_runs_what_it_is_told(self):
         # A stand-in for analyze.mjs: it writes the graph it is given, so the

@@ -110,7 +110,8 @@ Por cada lote, en el orden propuesto:
 
 1. Rebasar las ramas del lote sobre el último commit verificado.
 2. **Compilar.** Un identificador que una rama quita y otra usa, y el merge no
-   ve, aparece aquí.
+   ve, aparece aquí. Con telemetría del programa, `flows_for_changes` dice qué
+   flujos dorados alcanza el lote (`telemetria-runtime.md`).
 3. **Aserciones:** contrato de invariantes (`verify_invariants.py`), contratos
    de error y flujos dorados. Ver `aserciones.md`.
 4. Smoke test de los flujos críticos.
@@ -118,6 +119,13 @@ Por cada lote, en el orden propuesto:
    `lastVerifiedCommit` y los `expectedBeforeSha256` de los worktrees que
    quedan. **Rojo:** el lote es el culpable y el baseline no se mueve; si el
    lote tiene varias ramas, se abre y se repite entre ellas.
+
+Los pasos 2–4 pueden ejecutarse con enforcement real mediante
+`scripts/gate_runner.py`: sólo los comandos que el coordinador declaró en el
+contrato (argv literal, timeout obligatorio), con los locks tomados, cada
+resultado y el hash de su salida en el ledger. El gate nunca avanza el
+baseline: con PASS decide el coordinador y reancla. No es un sandbox OS. Si la
+compuerta se hace a mano, es exactamente la misma secuencia sin enforcement.
 
 No se integra nada sin compilar. Cada lote es un eslabón de la cadena
 P₀ → P₁ → … de `fundamentos.md` §2.

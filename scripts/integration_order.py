@@ -26,8 +26,8 @@ from git_guard import (GIT_TIMEOUT, PATCH_SAFETY, TRUSTED_GIT, Blocked, git, git
                        git_environment)
 from path_policy import authorized, components, Denied
 from impact_graph import (CODE_GRAPH_LIMITATIONS, KERNEL_THRESHOLD, LIMITATIONS, MAX_TRACES,
-                          Graph as ImportGraph, code_graph_from_git, from_git as sources_of,
-                          unresolved_internals)
+                          Graph as ImportGraph, broken_references, code_graph_from_git,
+                          from_git as sources_of, unresolved_internals)
 
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]{2,}')
 MERGE_TREE_WRITE_TREE = (2, 40)   # git merge-tree --write-tree --merge-base appeared here
@@ -152,10 +152,12 @@ def propose_batches(order, core, related):
     return batches
 
 
-def criticality(impact, broken):
+def criticality(impact, broken, refs=()):
     """What a change can do to the program, from what reaches it."""
     if broken:
         return 'BREAKS_IMPORT'
+    if refs:
+        return 'BREAKS_REFERENCE'
     return impact['grade']   # KERNEL, SHARED, LOCAL, ISOLATED or UNKNOWN
 
 
@@ -181,14 +183,17 @@ def branch_impact(graph, kernel_files, changed, threshold, tip=None):
     how deep. Trace: one import chain per entry module. kernel_files lists the
     changed files that are kernel (derived from the imports, or declared). With
     the branch's own graph (tip) it also says which project imports stopped
-    resolving and which entry modules would stop loading because of it.
+    resolving, which exported symbols disappeared while another module still
+    imports them by name, and which entry modules would stop loading because of
+    the imports.
     """
     impact = graph.impact(sorted(changed), threshold)
     report = {'criticality': impact['grade'],
               'kernel_files': sorted(set(kernel_files)),
               'span': impact['span'], 'trace': impact['trace'], 'trace_truncated': impact['trace_truncated'],
               'per_file': impact['per_file'],
-              'broken_imports': None, 'new_unresolved_imports': None, 'stops_loading': None, 'unusable': None}
+              'broken_imports': None, 'new_unresolved_imports': None, 'stops_loading': None, 'unusable': None,
+              'broken_references': None}
     if tip is not None:
         broken, new = unresolved_internals(graph, tip)
         down = set()
@@ -199,7 +204,10 @@ def branch_impact(graph, kernel_files, changed, threshold, tip=None):
         report['stops_loading'] = sorted(down)
         # Unusable: an import that no longer resolves sits on the path of every entry module.
         report['unusable'] = bool(broken) and bool(tip.entries) and len(down) == len(tip.entries)
-        report['criticality'] = criticality(impact, broken)
+        refs, symbol_checks = broken_references(graph, tip)
+        report['broken_references'] = refs
+        report['symbol_checks'] = symbol_checks  # False: the graphs carry no symbol information
+        report['criticality'] = criticality(impact, broken, refs)
     return report
 
 
@@ -279,7 +287,7 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
             return None
         return code_graph_from_git(repo, branch, analyzer) if analyzer else ImportGraph(sources_of(repo, branch))
     impact = {b: branch_impact(base, core[b], changes[b], threshold, tip_of(b)) for b in branches}
-    critical = {b: bool(core[b]) or impact[b]['criticality'] in ('KERNEL', 'BREAKS_IMPORT')
+    critical = {b: bool(core[b]) or impact[b]['criticality'] in ('KERNEL', 'BREAKS_IMPORT', 'BREAKS_REFERENCE')
                 for b in branches}
     order = propose_order(branches, critical, coupled, declared)
     batches = propose_batches(order, critical, related)
@@ -299,6 +307,10 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
                          f"stops loading: {', '.join(found['stops_loading']) or 'nothing reachable'}")
             if found['unusable']:
                 notes.append('every entry module stops loading: the program would be unusable')
+        elif found['criticality'] == 'BREAKS_REFERENCE':
+            for ref in found['broken_references']:
+                notes.append(f"removes symbol {ref['symbol']} of {ref['module']}, still imported by "
+                             f"{', '.join(ref['consumers'])}: compile will tell")
         elif not derived and found['criticality'] in ('KERNEL', 'SHARED'):
             notes.append(f"reached by {reached} ({found['criticality']})")
         for a, b in declared:
@@ -344,6 +356,7 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
             'simulation': simulation, 'gate': GATE,
             'limitations': ['Advisory only: the coordinator approves the order and performs the integration',
                             'The kernel is derived from static imports: a dynamic import or an alias the scan cannot see hides a dependency',
+                            'Symbol-level break detection is a heuristic (attribute access, dynamic dispatch and star-imports are invisible): it prioritizes the compile gate, it never replaces it',
                             'A graph.json imported with --code-graph knows the baseline only: no import is reported as broken for a branch',
                             'A module is critical by what reaches it, not by what the change does to it: the gate after every batch is not optional',
                             'Identifier overlap is a textual heuristic: it yields candidates, not confirmed conflicts',

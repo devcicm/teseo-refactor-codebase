@@ -159,6 +159,33 @@ aprobación sólo significa algo si el agente no puede escribir en `stateDir`.
 `RECOVER` no requiere aprobación, porque restaura el before-image. Un contrato
 sin el campo sigue funcionando como antes.
 
+### Compuerta ejecutable bajo contrato (opcional)
+
+Para que la compuerta compilar → aserciones → smoke tenga enforcement, el
+contrato puede llevar una sección `gate`:
+
+```json
+"gate": {"commands": [
+  {"name": "compile", "argv": ["dotnet", "build", "--no-restore"], "timeout": 600, "cwd": "."},
+  {"name": "assertions", "argv": ["python", "-m", "pytest", "tests/golden"], "timeout": 900, "cwd": "."}
+]}
+```
+
+`scripts/gate_runner.py run --contract ...` ejecuta **sólo ese argv literal** —
+nunca un comando descubierto en el repositorio — dentro del worktree
+autorizado, con los locks del ledger y del worktree tomados (nadie escribe
+durante la compuerta), timeout obligatorio por comando, y anota en el ledger
+encadenado el resultado, la duración y el SHA-256 de la salida (log acotado en
+`stateDir`). `gate_runner.py plan` imprime lo que ejecutaría y no ejecuta
+nada. Con FAIL o BLOCKED el baseline no se mueve; con PASS, avanzarlo es
+decisión del coordinador, jamás de esta herramienta.
+
+**No es un sandbox OS**: un build hace lo que un build hace. Se garantiza qué
+comandos, dónde, con qué timeout y la cadena de evidencia; el aislamiento lo
+aporta el propio argv (por ejemplo un contenedor). La invocación sin shell
+elimina la inyección; los comandos de clase PROTECTED (`clean`, `reset`,
+`push`, …) no tienen sitio en un contrato de compuerta.
+
 ## 3. Estados, rehidratación e integridad de contexto
 
 ```text

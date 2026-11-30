@@ -335,7 +335,14 @@ propio trabajo. Ver `references/evaluacion-y-observabilidad.md` y
 ubicación en el momento de hacerse (`OPER`), y todo problema se anota como
 `INCIDENT` clasificado por el catálogo de tipos con su causa y su solución
 aplicada — los tipos recurrentes alimentan la retrospectiva del sprint
-(DMAIC, 5S, Kaizen; `references/cataloga-problemas.md`).
+(DMAIC, 5S, Kaizen; `references/cataloga-problemas.md`). La compuerta de cada
+lote puede tener enforcement real con `scripts/gate_runner.py`: sólo el argv
+que el coordinador declaró en el contrato, con locks tomados y el resultado en
+el ledger — nunca un comando descubierto en el repo, nunca un sandbox OS. Si
+hay telemetría del programa con atributos de código, `scripts/telemetry.py`
+importa sus aristas como evidencia de los puntos ciegos del estático y
+selecciona los flujos dorados exactos que debe correr la compuerta
+(`references/telemetria-runtime.md`).
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

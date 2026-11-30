@@ -20,20 +20,22 @@ Entornos de la revisión del 2026-11-28:
 |---|---|---|---|
 | CI GitHub, PR #1, commit `b56de23` (antes de esta revisión) | 3.12.15 | ubuntu-latest | 36/36 PASS |
 | CI GitHub, commit `4530418` (74 tests) | 3.12.16 / 3.12.10 | 2.56.1 | ubuntu-26.04 74/74 · macos-26-arm64 74/74 · windows-2025 74: 27 PASS + 47 omitidos con motivo |
-| Contenedor `python:3.12-slim-trixie` | 3.12 | 2.47.3 | 122: 120 PASS + 2 omitidos, incluidos la simulación real de conflictos y el kernel derivado con `git archive` |
-| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **122/122 PASS** (1 omitido: la simulación necesita git ≥ 2.40) |
-| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 122: 54 PASS + 68 omitidos con motivo |
+| Contenedor `python:3.12-slim-trixie` | 3.12 | 2.47.3 | 139: 137 PASS + 2 omitidos, incluidos la simulación real de conflictos, el kernel derivado con `git archive` y la compuerta ejecutable |
+| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **139/139 PASS** (1 omitido: la simulación necesita git ≥ 2.40) |
+| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 139: 63 PASS + 76 omitidos con motivo |
 
 Antes de esta revisión la misma suite en Windows daba 16 errores. El commit que
-lleva este informe añade los últimos 5 tests (122 en total); su resultado de CI
+lleva este informe añade los últimos 17 tests (139 en total); su resultado de CI
 consta en el propio PR.
 
 | Grupo | Tests | Alcance |
 |---|---|---|
 | Git guard | 18 | preflight, ramas, HEAD, symlink, alcance, protocolos; filtros `clean` del repo nunca ejecutados; filtro roto no tumba `status`; submódulo; timeout → `BLOCKED`; pintar un parche no ejecuta drivers del repo |
 | Runner | 32 | escritura atómica conservando modo/dueño, idempotencia, recuperación (también de un objetivo borrado), paso cerrado, contratos malformados → `BLOCKED`, ledger truncado y encadenado, timeout de lock, límite por contrato, aprobación por paso, lock por worktree entre coordinadores, `dependsOn` |
-| Kernel derivado del código | 14 | puntos de entrada y kernel a partir de los imports, span y trazas, imports rotos al borrar o renombrar, regresión frente a import nuevo y opcional, punto ciego medido (`resolution`/`blind_spots`), ambigüedad, alias de `tsconfig`, grafo C# de code-graph, ejecutor opt-in, lectura de un commit sin escribir |
-| Integración en paralelo | 13 | kernel primero, lotes sólo para ramas independientes, restricciones declaradas y ciclos, simulación de conflictos sin escribir en el repo, núcleo derivado frente a `--core-paths`, `--code-graph` y `--run-code-graph`, exclusión mutua de fuentes, CLI |
+| Kernel derivado del código | 17 | puntos de entrada y kernel a partir de los imports, span y trazas, imports rotos al borrar o renombrar, **símbolos rotos (`BREAKS_REFERENCE`)**, regresión frente a import nuevo y opcional, punto ciego medido (`resolution`/`blind_spots`), ambigüedad, alias de `tsconfig`, grafo C# de code-graph, ejecutor opt-in, lectura de un commit sin escribir |
+| Integración en paralelo | 14 | kernel primero, lotes sólo para ramas independientes, restricciones declaradas y ciclos, simulación de conflictos sin escribir en el repo, núcleo derivado frente a `--core-paths`, `--code-graph` y `--run-code-graph`, exclusión mutua de fuentes, CLI |
+| Compuerta ejecutable | 7 | PASS/FAIL/BLOCKED con evidencia en el ledger encadenado, logs con hash, modo plan que no ejecuta, timeout y cwd inválido, argv malformado → `BLOCKED`, exclusión con escritores |
+| Telemetría de runtime | 6 | aristas runtime vs estáticas, cobertura de flujos propagada por la traza, pin de build → `UNVERIFIED`, lista blanca de atributos (secretos intactos), volcados malformados, CLI |
 | Traza del proceso e inventario | 15 | cadena de la traza (reescritura y borrado detectados), anidamiento de spans, veredicto sólo del evaluador, tail roto avisado sin escribir, reglas del estante (ubicación obligatoria, evidencia por estado), cruces con el ledger y con el checkout, `OPER` con pieza y ubicación en cada operación, `INCIDENT` con tipo del catálogo/causa/solución, patrones y recurrencia en el resumen, catálogo validado, CLI |
 | Adversarial transversal | 14 | PATH falso, `runtime_probe` pasivo, discovery en el host actual, fsmonitor, matcher, comparadores estrictos, JSON no estándar, inventario de aserciones |
 | Evidence Graph | 6 | estructura, enlaces, nodo aislado → `PARTIAL` |

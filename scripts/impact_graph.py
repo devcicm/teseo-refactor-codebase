@@ -63,9 +63,15 @@ PY_GUARDS = ('ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException')
 JS_LINE = re.compile(r"""(?:\b(?:import|export)\s+(?:type\s+)?[\w*\s{},$]*?\s*(?:from\s*)?"""
                      r"""|\brequire\s*\(\s*|\bimport\s*\(\s*)(?P<q>['"])(?P<spec>[^'"\n]+)(?P=q)""")
 JS_DYNAMIC = re.compile(r"""\b(?:import|require)\s*\(\s*(?!['"])""")
+JS_NAMED = re.compile(r"import\s*\{([^}]+)\}\s*from\s*['\"]([^'\"]+)['\"]")
+JS_DEFAULT_IMPORT = re.compile(r"import\s+\w+\s+from\s*['\"]([^'\"]+)['\"]")
+JS_EXPORT_DECL = re.compile(r'^\s*export\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+(\w+)', re.M)
+JS_EXPORT_LIST = re.compile(r'export\s*\{([^}]*)\}')
+JS_EXPORT_FIELD = re.compile(r'(?:module\.)?exports\.(\w+)\s*=')
 TEST_DIRS = {'tests', 'test', '__tests__', '__mocks__', 'spec', 'specs', 'testing'}
 LIMITATIONS = ['Static import resolution is a minimum estimate: what it cannot see is counted in "resolution" and listed in "blind_spots"',
                'The built-in scan reads Python (ast) and JS/TS (text); other languages come from code-graph',
+               'Symbol needs and exports are heuristics: dynamic dispatch, getattr and star-imports are invisible; only the compile gate says whether it breaks',
                'A module is critical by what reaches it, not by what the change does to it: only the compile gate says whether it breaks']
 CODE_GRAPH_LIMITATIONS = ['code-graph decides what resolves: see its "warnings" for what it skipped',
                           'Only edges that load a module are followed; @rel relations and HTTP bridges are not',
@@ -312,6 +318,115 @@ def candidates_from(folder, spec):
     return candidates
 
 
+def python_exports(text):
+    """Top-level bindings of a Python module: the names `from X import y` can get.
+    __all__ overrides when it is a list of strings."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        names = set()
+        for group in re.findall(r'^(?:async\s+)?def\s+(\w+)|^class\s+(\w+)|^(\w+)\s*=[^=]', text, re.M):
+            names.add(next(n for n in group if n))
+        return names
+    dunder, names = None, set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    if target.id == '__all__' and isinstance(node.value, (ast.List, ast.Tuple)):
+                        dunder = [e.value for e in node.value.elts
+                                  if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                    else:
+                        names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split('.')[0])
+        elif isinstance(node, ast.ImportFrom):
+            names.update(a.asname or a.name for a in node.names if a.name != '*')
+    return set(dunder) if dunder is not None else names
+
+
+def js_exports(text):
+    """Exported names of a JS/TS file, by declaration regex. 'default' counts."""
+    names = {m.group(1) for m in JS_EXPORT_DECL.finditer(text)}
+    if re.search(r'\bexport\s+default\b', text):
+        names.add('default')
+    for group in JS_EXPORT_LIST.finditer(text):
+        for item in group.group(1).split(','):
+            parts = item.strip().split()
+            if parts:
+                names.add(parts[-1] if len(parts) > 2 and parts[-2] == 'as' else parts[0])
+    names.update(JS_EXPORT_FIELD.findall(text))
+    return names
+
+
+def python_needed(rel, text, files, index):
+    """{target file: names this file imports from it by name} (from-imports).
+
+    A submodule load needs no symbol, so `from pkg import mod` records nothing."""
+    needed = {}
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return needed
+    folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        names = [a.name for a in node.names if a.name != '*']
+        if node.level == 0:
+            if not node.module:
+                continue
+            target = unique(index.get(node.module, []))
+            if not target:
+                continue
+            for name in names:
+                if not unique(index.get(node.module + '.' + name, [])):
+                    needed.setdefault(target, set()).add(name)
+            continue
+        parts = [p for p in (node.module or '').split('.') if p]
+        folders = folder.split('/') if folder else []
+        if node.level - 1 > len(folders):
+            continue
+        base = '/'.join(folders[:len(folders) - node.level + 1]) if node.level > 1 else folder
+        target = module_file(base, parts, files)
+        if not target:
+            continue
+        holder = '/'.join(([base] if base else []) + parts)
+        for name in names:
+            if not module_file(holder, [name], files):
+                needed.setdefault(target, set()).add(name)
+    return needed
+
+
+def js_needed(rel, text, files):
+    """{target file: names this file imports from it} (named and default imports)."""
+    needed = {}
+    for group in JS_NAMED.finditer(text):
+        spec = group.group(2)
+        if not spec.startswith('.'):
+            continue
+        target = next((c for c in candidates_from(posixpath.dirname(rel), spec) if c in files), None)
+        if not target:
+            continue
+        for item in group.group(1).split(','):
+            parts = item.strip().split()
+            if parts:
+                needed.setdefault(target, set()).add(parts[0])  # 'a as b' needs exported a
+    for found in JS_DEFAULT_IMPORT.finditer(text):
+        spec = found.group(1)
+        if not spec.startswith('.'):
+            continue
+        target = next((c for c in candidates_from(posixpath.dirname(rel), spec) if c in files), None)
+        if target:
+            needed.setdefault(target, set()).add('default')
+    return needed
+
+
 def load_tree(root, limit=MAX_MODULES):
     """{relative posix path: text} of the Python and JS/TS sources under a directory.
 
@@ -443,6 +558,7 @@ class Graph:
             self.raw[rel] = imports
             self.edges[rel] = {t for _, _, t, _, _, _ in imports if t is not None and t != rel}
         self.program = {f for f in self.files if not is_test(f)}
+        self._symbols(tree)
         self._finish(tree)
 
     @classmethod
@@ -460,6 +576,7 @@ class Graph:
         graph.program = {f for f in files if not nodes[f].get('isTest')}
         graph.raw = {f: [] for f in files}
         graph.edges = {f: set() for f in files}
+        graph.exported, graph.imported_names, graph.has_symbols = {}, {}, False
         for edge in document.get('edges', []):
             source, target, kind = edge.get('source'), edge.get('target'), edge.get('kind')
             if source not in graph.program or kind in NOT_A_LOAD:
@@ -475,6 +592,12 @@ class Graph:
             graph.raw[source].append(('absolute', spec, target, True, line, False))
             if target in graph.program:  # tests are no dependency of the program
                 graph.edges[source].add(target)
+            for symbol in edge.get('symbols') or []:
+                if isinstance(symbol, dict) and isinstance(symbol.get('name'), str) and symbol['name'] != '*':
+                    graph.imported_names.setdefault((source, target), set()).add(symbol['name'])
+        graph.exported = {i: set(n.get('exports') or []) for i, n in nodes.items()
+                          if i in files and n.get('exports')}
+        graph.has_symbols = bool(graph.exported)
         graph._finish(tree)
         return graph
 
@@ -487,6 +610,7 @@ class Graph:
         graph.tops = {f.split('/')[0] for f in graph.files}
         graph.program = set(graph.files)
         graph.edges = {f: set() for f in graph.files}
+        graph.exported, graph.imported_names, graph.has_symbols = {}, {}, False
         for importer, imported in edges:
             graph.edges[importer].add(imported)
         graph.entrypoints_given = sorted(set(entrypoints) & graph.files) if entrypoints else None
@@ -499,6 +623,24 @@ class Graph:
         for importer in sorted(self.program):
             for target in self.edges.get(importer, ()):
                 self.importers.setdefault(target, set()).add(importer)
+
+    def _symbols(self, tree):
+        """Exported symbols and named needs, from the sources (built-in scan)."""
+        self.exported, self.imported_names = {}, {}
+        if tree:
+            for rel in sorted(self.files):
+                text = tree.get(rel)
+                if text is None:
+                    continue
+                if rel.endswith('.py'):
+                    self.exported[rel] = python_exports(text)
+                    for target, names in python_needed(rel, text, self.files, self.index).items():
+                        self.imported_names.setdefault((rel, target), set()).update(names)
+                else:
+                    self.exported[rel] = js_exports(text)
+                    for target, names in js_needed(rel, text, self.files).items():
+                        self.imported_names.setdefault((rel, target), set()).update(names)
+        self.has_symbols = bool(self.exported)
 
     def _finish(self, tree):
         self._link()
@@ -648,6 +790,28 @@ def unresolved_internals(before, after):
             elif key not in old and (kind == 'relative' or spec.split('.')[0].split('/')[0] in before.tops):
                 new.append({'importer': importer, 'spec': spec, 'line': line})
     return broken, new
+
+
+def broken_references(before, after):
+    """(broken, evaluated): symbols a branch stopped exporting while another
+    module still imports them by name (`from X import symbol`, named imports,
+    code-graph edge symbols).
+
+    A candidate, never a verdict: dynamic dispatch, getattr and star-imports
+    are invisible to this comparison, so only the compile gate confirms.
+    evaluated is False when neither graph carries symbol information
+    (a --graph of plain edges), and the answer is then simply unknown.
+    """
+    if not (before.has_symbols and after.has_symbols):
+        return [], False
+    merged = {}
+    for (importer, target), names in sorted(after.imported_names.items()):
+        gone = before.exported.get(target, set()) - after.exported.get(target, set())
+        for symbol in names & gone:
+            merged.setdefault((target, symbol), set()).add(importer)
+    broken = [{'module': module, 'symbol': symbol, 'consumers': sorted(consumers)}
+              for (module, symbol), consumers in sorted(merged.items())]
+    return broken, True
 
 
 def summary(graph, threshold=KERNEL_THRESHOLD, limitations=LIMITATIONS):
