@@ -342,7 +342,10 @@ el ledger — nunca un comando descubierto en el repo, nunca un sandbox OS. Si
 hay telemetría del programa con atributos de código, `scripts/telemetry.py`
 importa sus aristas como evidencia de los puntos ciegos del estático y
 selecciona los flujos dorados exactos que debe correr la compuerta
-(`references/telemetria-runtime.md`).
+(`references/telemetria-runtime.md`). La memoria del run — contrato, ledger,
+traza, inventario y el snapshot `RUN-STATE.json` — se valida con
+`scripts/process_trace.py` al rehidratar; el onboarding en proyectos nuevos y
+existentes está en `references/adopcion-y-estado.md`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,
@@ -374,6 +377,6 @@ AS-IS → paso → AS-BUILT.
 - Idioma: el del usuario en todo lo generado.
 
 ## Cuándo NO usar esta skill
-- Proyecto desde cero (no hay P que preservar).
+- Proyecto desde cero **como refactor** (no hay P que preservar). La disciplina preventiva sí aplica: contratos, compuerta, traza, inventario, catálogo y evaluador desde el primer commit — `references/adopcion-y-estado.md` §4.
 - Pedidos de features o fixes.
 - Migración deliberada de stack/contrato: requiere otro changeset/protocolo.

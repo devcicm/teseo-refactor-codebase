@@ -29,6 +29,9 @@ EVENTS = {'RUN_START', 'SPAN_START', 'SPAN_END', 'GATE_RESULT', 'EVAL_VERDICT', 
           'OPER'}
 OPERATIONS = {'created', 'edited', 'modified'}
 INCIDENT_STATUSES = {'OPEN', 'MITIGATED', 'CLOSED', 'PREVENTED'}
+RUN_STATE_VERSION = 'teseo-run-state-v1'
+RUN_STATE_STATUS = {'PLANNING', 'EXECUTING', 'PENDING_VERIFICATION', 'BLOCKED', 'CLOSED'}
+TERMINAL_PIECE_STATES = {'VERIFIED', 'RETIRED', 'CONSUMED', 'MERGED'}
 SPAN_KINDS = {'RUN', 'PHASE', 'SPRINT', 'STEP', 'GATE', 'EVAL'}
 ROLES = {'executor', 'coordinator', 'evaluator'}
 VERDICTS = {'VERIFIED', 'PARTIAL', 'BLOCKED'}
@@ -349,6 +352,75 @@ def load_catalog(path):
     return ids
 
 
+def load_run_state(path):
+    """RUN-STATE.json: the where-am-I-now snapshot of a run. One JSON document."""
+    state = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(state, dict):
+        raise ContractError('BAD_RUN_STATE')
+    return state
+
+
+def validate_run_state(state, inventory_rows=None, trace_rows=None):
+    """The snapshot a rehydration reads first: runId, phase, status, the frozen
+    commits, and what is pending. Cross-checks against the inventory (every
+    pending piece exists and is not already closed) and against the trace (same
+    runId): the snapshot, the shelf and the story must tell one tale."""
+    problems, warnings = [], []
+    if not isinstance(state, dict):
+        problems.append('NOT_AN_OBJECT')
+        return {'status': 'BLOCKED', 'problems': problems, 'warnings': warnings}
+    if state.get('version') != RUN_STATE_VERSION:
+        problems.append('BAD_VERSION')
+    run_id = state.get('runId')
+    if not isinstance(run_id, str) or not run_id:
+        problems.append('MISSING_RUN_ID')
+    if not isinstance(state.get('phase'), str) or not PHASE.fullmatch(state['phase']):
+        problems.append('BAD_PHASE')
+    status = state.get('status')
+    if status not in RUN_STATE_STATUS:
+        problems.append('BAD_STATUS')
+    for field in ('baselineCommit', 'lastVerifiedCommit'):
+        ref = state.get(field)
+        if not isinstance(ref, str) or not re.fullmatch(r'[a-f0-9]{40,64}', ref):
+            problems.append(f'BAD_{field.upper()}')
+    if not isinstance(state.get('worktree'), str) or not state['worktree']:
+        problems.append('MISSING_WORKTREE')
+    try:
+        _timestamp(state.get('updatedAt'))
+    except (ContractError, ValueError) as exc:
+        problems.append(f'BAD_UPDATED_AT:{exc}')
+    pending = state.get('pending', [])
+    if not isinstance(pending, list):
+        problems.append('BAD_PENDING')
+        pending = []
+    inventory_ids = {}
+    if inventory_rows is not None:
+        inventory_ids = {row.get('pieceId'): row for row in inventory_rows if isinstance(row, dict)}
+    for index, item in enumerate(pending):
+        tag = f'pending[{index}]'
+        if not isinstance(item, dict) or not isinstance(item.get('pieceId'), str) or not item['pieceId']:
+            problems.append(f'{tag}:BAD_PIECE')
+            continue
+        if not isinstance(item.get('why'), str) or not item['why']:
+            problems.append(f'{tag}:MISSING_WHY')
+        if inventory_rows is not None and item['pieceId'] not in inventory_ids:
+            problems.append(f'{tag}:PIECE_NOT_ON_SHELF')
+        elif inventory_rows is not None:
+            piece_state = inventory_ids[item['pieceId']].get('state')
+            if piece_state in TERMINAL_PIECE_STATES:
+                warnings.append(f'{tag}:STALE_PIECE:{piece_state}')
+    if trace_rows is not None:
+        foreign = {r.get('traceId') for r in trace_rows if isinstance(r, dict) and r.get('traceId')}
+        if foreign and (len(foreign) > 1 or foreign != {run_id}):
+            problems.append('TRACE_RUN_ID_MISMATCH')
+    if status == 'PENDING_VERIFICATION' and not state.get('verdictDueAt'):
+        warnings.append('PENDING_WITHOUT_DEADLINE')
+    problems.sort()
+    return {'status': 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED',
+            'runId': run_id, 'pending': len(pending),
+            'problems': problems, 'warnings': warnings}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--trace', help='TRACE-LEDGER.jsonl: the process trace of the run')
@@ -356,23 +428,28 @@ def main():
     ap.add_argument('--ledger', help='mutation ledger of the run, to cross-check ledger line locations')
     ap.add_argument('--root', help='checkout to verify path locations against')
     ap.add_argument('--catalog', help='incident type catalog (cataloga-problemas.json): INCIDENT types must be declared here')
+    ap.add_argument('--run-state', help='RUN-STATE.json: the where-am-I snapshot, cross-checked with --inventory and --trace')
     a = ap.parse_args()
-    if not a.trace and not a.inventory:
-        ap.error('specify --trace and/or --inventory')
+    if not a.trace and not a.inventory and not a.run_state:
+        ap.error('specify --trace and/or --inventory and/or --run-state')
     try:
         result = {}
         statuses = []
         catalog = load_catalog(a.catalog) if a.catalog else None
+        trace_rows = inventory_rows = None
         if a.trace:
-            rows, warnings = read_events(a.trace)
-            result['trace'] = validate_trace(rows, catalog)
-            result['trace']['warnings'] += warnings
+            trace_rows, trace_warnings = read_events(a.trace)
+            result['trace'] = validate_trace(trace_rows, catalog)
+            result['trace']['warnings'] += trace_warnings
             statuses.append(result['trace']['status'])
         if a.inventory:
-            rows, warnings = read_events(a.inventory)
-            result['inventory'] = validate_inventory(rows, a.ledger, a.root)
+            inventory_rows, warnings = read_events(a.inventory)
+            result['inventory'] = validate_inventory(inventory_rows, a.ledger, a.root)
             result['inventory']['warnings'] += warnings
             statuses.append(result['inventory']['status'])
+        if a.run_state:
+            result['run_state'] = validate_run_state(load_run_state(a.run_state), inventory_rows, trace_rows)
+            statuses.append(result['run_state']['status'])
         result['status'] = ('BLOCKED' if 'BLOCKED' in statuses
                             else 'PARTIAL' if 'PARTIAL' in statuses else 'VERIFIED')
     except (ContractError, ValueError, OSError, KeyError, TypeError) as exc:

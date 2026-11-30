@@ -325,5 +325,76 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual((process.returncode, json.loads(process.stdout)['reason']), (2, 'BAD_CATALOG'))
 
 
+class RunStateTests(unittest.TestCase):
+    def state(self, **overrides):
+        base = {'version': 'teseo-run-state-v1', 'runId': 'RUN-1', 'phase': '4',
+                'status': 'EXECUTING', 'baselineCommit': 'a' * 40, 'lastVerifiedCommit': 'b' * 40,
+                'worktree': '/worktrees/RUN-1', 'updatedAt': '2026-11-29T10:00:00+00:00',
+                'pending': []}
+        base.update(overrides)
+        return base
+
+    def inventory_row(self, piece_id, state='PLANNED'):
+        return {'pieceId': piece_id, 'kind': 'STEP', 'state': state, 'phase': '4'}
+
+    def test_a_well_formed_snapshot_is_verified(self):
+        result = pt.validate_run_state(self.state())
+        self.assertEqual(result['status'], 'VERIFIED')
+
+    def test_bad_shapes_are_blocked(self):
+        cases = {'version': {'version': 'v0'}, 'runId': {'runId': ''}, 'phase': {'phase': 'sprint 2'},
+                 'status': {'status': 'WORKING'}, 'baseline': {'baselineCommit': 'zz'},
+                 'updated': {'updatedAt': 'yesterday'}}
+        for label, overrides in cases.items():
+            with self.subTest(label):
+                result = pt.validate_run_state(self.state(**overrides))
+                self.assertEqual(result['status'], 'BLOCKED', result['problems'])
+
+    def test_pending_pieces_must_be_on_the_shelf_and_open(self):
+        pending = [{'pieceId': 'STEP-9', 'why': 'espera veredicto del evaluador'}]
+        result = pt.validate_run_state(self.state(pending=pending),
+                                       inventory_rows=[self.inventory_row('STEP-9')])
+        self.assertEqual((result['status'], result['pending']), ('VERIFIED', 1))
+        result = pt.validate_run_state(self.state(pending=pending), inventory_rows=[])
+        self.assertTrue(any('PIECE_NOT_ON_SHELF' in p for p in result['problems']))
+        result = pt.validate_run_state(self.state(pending=pending),
+                                       inventory_rows=[self.inventory_row('STEP-9', 'VERIFIED')])
+        self.assertEqual(result['status'], 'PARTIAL')
+        self.assertTrue(any('STALE_PIECE:VERIFIED' in w for w in result['warnings']))
+
+    def test_the_snapshot_and_the_trace_must_tell_one_tale(self):
+        rows = chain(run_events())  # traceId RUN-1
+        result = pt.validate_run_state(self.state(), trace_rows=rows)
+        self.assertEqual(result['status'], 'VERIFIED')
+        result = pt.validate_run_state(self.state(runId='RUN-OTHER'), trace_rows=rows)
+        self.assertTrue(any('TRACE_RUN_ID_MISMATCH' in p for p in result['problems']))
+
+    def test_pending_verification_without_deadline_is_a_warning(self):
+        result = pt.validate_run_state(self.state(status='PENDING_VERIFICATION'))
+        self.assertEqual(result['status'], 'PARTIAL')
+        self.assertIn('PENDING_WITHOUT_DEADLINE', result['warnings'])
+        result = pt.validate_run_state(self.state(status='PENDING_VERIFICATION', verdictDueAt='2026-12-01T00:00:00+00:00'))
+        self.assertEqual(result['status'], 'VERIFIED')
+
+    def test_cli_validates_the_snapshot_with_the_inventory(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            snapshot = d / 'run-state.json'
+            snapshot.write_text(json.dumps(self.state(pending=[{'pieceId': 'STEP-9', 'why': 'x'}])), encoding='utf-8')
+            inventory = d / 'inv.jsonl'
+            inventory.write_text(json.dumps(self.inventory_row('STEP-9')) + '\n', encoding='utf-8')
+            process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py'), '--run-state', str(snapshot),
+                                      '--inventory', str(inventory)], capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            report = json.loads(process.stdout)
+            self.assertEqual((report['status'], report['run_state']['pending']), ('VERIFIED', 1))
+            orphan = d / 'orphan.jsonl'
+            orphan.write_text(json.dumps(self.inventory_row('OTHER')) + '\n', encoding='utf-8')
+            process = subprocess.run([sys.executable, str(SCRIPTS / 'process_trace.py'), '--run-state', str(snapshot),
+                                      '--inventory', str(orphan)], capture_output=True, text=True)
+            self.assertEqual(process.returncode, 1)
+            self.assertTrue(any('PIECE_NOT_ON_SHELF' in p for p in json.loads(process.stdout)['run_state']['problems']))
+
+
 if __name__ == '__main__':
     unittest.main()

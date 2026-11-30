@@ -18,6 +18,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Trazabilidad del ciclo de vida: la tarea registra su traza (spans de fases, sprints, pasos y compuertas, encadenada por hash) y el inventario de piezas (toda pieza existente con estado y ubicación); toda operación declara referencia y ubicación al hacerse, y todo problema se anota con causa, solución y tipo del catálogo — los recurrentes alimentan la retrospectiva (DMAIC, 5S, Kaizen). Un EVALUADOR externo y sólo lectura corrobora cada sprint sin frenar el trabajo — sólo la integración espera su veredicto.
 - Compuerta con enforcement real: `gate_runner.py` ejecuta sólo el argv que el coordinador firmó en el contrato (timeout obligatorio, locks tomados, resultado y hash de salida en el ledger). No es un sandbox OS.
 - Puntos ciegos con evidencia de runtime: si tus servicios emiten spans con atributos de código, `telemetry.py` los importa (lista blanca de atributos), detecta las aristas que el estático no ve y dice qué flujos dorados alcanza cada lote.
+- Memoria y onboarding: el snapshot `RUN-STATE.json` se valida contra la traza y el estante al rehidratar; adopción por capas para proyectos existentes y modo preventivo para proyectos nuevos (`references/adopcion-y-estado.md`).
 
 ## Contrato verificable de versión y propósito
 

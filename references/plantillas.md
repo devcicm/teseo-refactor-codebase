@@ -239,6 +239,20 @@ validación con `scripts/process_trace.py`.
 Retrospectiva del sprint: revisar `incidents.by_type` y `recurring_types` del
 resumen; cada mejora entra pequeña y verificada (Kaizen), y un tipo cerrado sin
 causa raíz no cuenta como cerrado (DMAIC).
+
+### RUN-STATE.json (snapshot de rehidratación — esquema en adopcion-y-estado.md §2)
+
+```json
+{"version": "teseo-run-state-v1", "runId": "RUN-7", "phase": "4", "status": "EXECUTING",
+ "baselineCommit": "<OID>", "lastVerifiedCommit": "<OID>", "worktree": "/worktrees/RUN-7",
+ "updatedAt": "2026-11-29T10:00:00+00:00",
+ "pending": [{"pieceId": "STEP-9", "why": "espera veredicto del evaluador"}],
+ "verdictDueAt": "2026-12-01T00:00:00+00:00"}
+```
+
+Validación y cruces: `process_trace.py --run-state ... --inventory ... --trace ...`.
+Rehidratar: snapshot → validación → `git_guard inspect` → continuar o `BLOCKED`
++ `INCIDENT` tipo `PROCESO`.
 ```
 
 ### INVENTARIO-PIEZAS.jsonl

@@ -92,6 +92,25 @@
       ]
     },
     {
+      "id": "RUN_STATE_SNAPSHOT",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida RUN-STATE.json (foto de donde-estoy): esquema, estado, commits congelados, pendientes cruzados contra el inventario (existentes y no cerrados) y runId contra la traza. Foto escrita por el coordinador, no verdad autoejecutada",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/adopcion-y-estado.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "ONBOARDING_PATHS",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Onboarding brownfield por capas (contrato+runner -> kernel -> estante -> evaluador -> gate -> telemetria) y greenfield preventivo (disciplina desde el primer commit; arqueologia y paridad no aplican). Orden y tabla de decision documentados; la adopcion es procedimiento, no ejecutor",
+      "evidence": [
+        "references/adopcion-y-estado.md",
+        "SKILL.md"
+      ]
+    },
+    {
       "id": "BREAKS_REFERENCE",
       "status": "TESTED_SCOPE",
       "claim": "Detecta simbolos que una rama deja de exportar mientras otro modulo los importa por nombre (Python via ast, JS/TS por regex, simbolos de code-graph cuando el grafo los trae). Candidato que prioriza la compuerta: dispatch dinamico, getattr y star-imports son invisibles",
