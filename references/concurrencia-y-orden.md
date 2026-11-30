@@ -62,6 +62,22 @@ de los imports del propio repositorio:
   archivo cambiado.
 - **`unusable`**: un import roto está en el camino de todos los puntos de
   entrada. Ese cambio dejaría el programa sin poder arrancar.
+- **Lo que el escaneo no ve se mide, no se oculta** (`resolution` y
+  `blind_spots`): cada import cae en una categoría (resuelto, externo, del
+  proyecto sin resolver, dinámico sin ruta literal, opcional por estar dentro
+  de un `try/except ImportError`, ambiguo) y los que el escaneo no puede ver se
+  listan con archivo y línea. Un kernel derivado con diez imports dinámicos sin
+  resolver es más débil que uno derivado sin ninguno: ese número es parte del
+  resultado. Python se lee con el módulo `ast` (los `import()` con ruta literal
+  sí se resuelven) y los alias de `tsconfig.json`/`jsconfig.json` (`@/*`) se
+  resuelven con su `paths`.
+
+**Dos motores.** El escaneo integrado lee Python y JS/TS. Para cualquier otro
+lenguaje, `devcicm/code-graph` hace la lectura y su `graph.json` se importa
+(`--code-graph`, sólo baseline) o se le ejecuta sobre el baseline y sobre la
+punta de cada rama (`--run-code-graph`, opcional porque ejecuta `node` y el
+analizador). Con el grafo importado no hay punta de rama: nada se marca como
+import roto, y así se dice.
 
 ## 5. De dónde sale el orden
 
@@ -123,10 +139,16 @@ Complementos opcionales:
 
 - `--core-paths archivo`: globs (uno por línea) que se **suman** al kernel
   derivado, para lo que un import estático no alcanza a ver.
-- `--graph archivo.json`: un analizador externo (Code Graph, un parser de otro
-  lenguaje) aporta el grafo, `{"edges": [[importer, imported], ...],
-  "entrypoints": [...]}`. Sustituye el escaneo del baseline; sin el árbol de
-  cada rama no se evalúan imports rotos.
+- `--graph archivo.json`: un analizador externo aporta el grafo,
+  `{"edges": [[importer, imported], ...], "entrypoints": [...]}`. Sustituye el
+  escaneo del baseline.
+- `--code-graph graph.json`: el `graph.json` de `devcicm/code-graph`
+  (`analyze.mjs --out graph.json --externals`). Cualquier lenguaje que él lea
+  (C#, Java, Go, Rust, PHP…). Sólo baseline: nada se marca como import roto.
+- `--run-code-graph ruta/a/analyze.mjs`: ejecuta code-graph sobre el baseline y
+  sobre la punta de cada rama (ejecuta `node` y ese analizador). Ahí sí hay
+  puntas de rama y se evalúan los imports rotos. Opcional, y el único lugar de
+  estos scripts donde se lanza un programa.
 - `--kernel-threshold`: cuota de puntos de entrada que deben llegar a un
   módulo para que sea kernel (0,9 por defecto).
 
@@ -135,21 +157,26 @@ Para mirar sólo el kernel, o un cambio concreto sin toda la integración:
 ```bash
 python scripts/impact_graph.py --repo <directorio> --change src/kernel/engine.py
 python scripts/impact_graph.py --graph grafo.json --change src/core/api.js
+python scripts/impact_graph.py --code-graph graph.json        # cualquier lenguaje de code-graph
+python scripts/impact_graph.py --repo <directorio> --run-code-graph ../code-graph/analyze.mjs
 ```
 
 ## 8. Límites
 
 - Es un plan, no una cola: no rebasa, no fusiona ni compila.
-- El kernel es una estimación mínima: un import dinámico o un alias que el
-  escaneo no ve esconde una dependencia.
-- Sólo se leen Python y JS/TS. Para otros lenguajes, `--graph`.
+- El kernel del escaneo integrado es una estimación mínima: lo que no ve está
+  contado en `resolution` y listado en `blind_spots`, no escondido.
+- Con `--code-graph`, quien resuelve es code-graph: su `warnings` dice lo que
+  se saltó, y sin `--externals` deja fuera todo import que no resuelve (se
+  avisa en `limitations`).
 - Dos archivos con el mismo nombre de módulo no se resuelven: se cuentan como
   import sin resolver, no se elige uno.
 - Lo marcado `export-ignore` en `.gitattributes` no entra en el grafo.
 - Un módulo es crítico por lo que lo alcanza, no por lo que el cambio le hace.
   Sólo la compuerta dice si rompe.
 - Un import nuevo que no resuelve se lista aparte (`new_unresolved_imports`):
-  puede ser un import opcional guardado con `try/except ImportError`.
+  puede ser un import opcional guardado con `try/except ImportError`, y el
+  escaneo de texto no distingue una cosa de la otra.
 - `usesRemoved` es una heurística textual: da candidatos, no conflictos
   confirmados.
 - Que una rama fusione limpio no dice que compile.

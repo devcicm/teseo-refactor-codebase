@@ -1,6 +1,7 @@
 """Kernel detection and impact from a repository's own imports, on disposable trees."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -108,7 +109,138 @@ class KernelTests(unittest.TestCase):
         typo = with_change(PY_APP, 'ui/window.py', 'import kernel.confg\n' + PY_APP['ui/window.py'])
         broken, new = impact_graph.unresolved_internals(before, impact_graph.Graph(typo))
         self.assertEqual(broken, [])
-        self.assertEqual(new, [{'importer': 'ui/window.py', 'spec': 'kernel.confg'}])
+        self.assertEqual([(n['importer'], n['spec'], n['line']) for n in new], [('ui/window.py', 'kernel.confg', 1)])
+
+    def test_the_blind_spot_is_measured_not_hidden(self):
+        # Before this, an alias import or a dynamic import simply did not appear,
+        # and the report said "0 unresolved".
+        tree = with_change(PY_APP, 'main.py',
+                           'import importlib\n'                       # line 1: external
+                           'import kernel.config\n'                   # resolved
+                           'm = importlib.import_module("lib.io")\n'   # dynamic, literal: resolved
+                           'p = importlib.import_module(name)\n'      # dynamic, no literal: blind
+                           'try:\n    import kernel.missing\nexcept ImportError:\n    kernel.missing = None\n'
+                           'import no_such_package\n'                 # external to the project: not a project import
+                           'if __name__ == "__main__":\n    kernel.run()\n')
+        graph = impact_graph.Graph(tree)
+        # Whole graph. os, importlib and no_such_package are not project imports:
+        # counting them as unresolved is what made that number meaningless before.
+        self.assertEqual(graph.resolution,
+                         {'resolved': 15, 'external': 3, 'project_unresolved': 0, 'dynamic_unresolved': 1,
+                          'optional': 1, 'ambiguous': 0})
+        self.assertEqual(graph.edges['main.py'],
+                         {'kernel/__init__.py', 'kernel/config.py', 'lib/io.py', 'lib/__init__.py'})
+        self.assertEqual(graph.blind_spots, [{'file': 'main.py', 'line': 4, 'reason': 'import() without a literal path'}])
+        self.assertEqual(graph.unresolved, 0)
+        # An optional import that stops resolving is not a break, nor a candidate:
+        # something absorbs it.
+        gone = without(PY_APP, 'lib/io.py')
+        gone['main.py'] = tree['main.py'].replace('"lib.io"', '"kernel.engine"')
+        broken, new = impact_graph.unresolved_internals(impact_graph.Graph(PY_APP), impact_graph.Graph(gone))
+        self.assertEqual(new, [])
+        self.assertEqual([(b['importer'], b['spec'], b['resolved_to']) for b in broken],
+                         [('cli.py', 'lib.io', 'lib/io.py')])  # cli.py still imports lib.io
+
+    def test_two_modules_with_one_name_are_not_guessed(self):
+        # Two files answer to 'pkg.util': neither is chosen, and the import is said to be ambiguous.
+        twin = {**PY_APP, 'other/pkg/util.py': 'x = 1\n', 'other/pkg/__init__.py': '', 'pkg/__init__.py': '',
+                'pkg/util.py': 'x = 2\n'}
+        graph = impact_graph.Graph(with_change(twin, 'ui/window.py', 'import pkg.util\n' + PY_APP['ui/window.py']))
+        self.assertNotIn('pkg/util.py', graph.edges['ui/window.py'])
+        self.assertEqual(graph.resolution['ambiguous'], 1)
+        self.assertEqual(graph.blind_spots[0]['reason'], 'two modules share this name')
+
+    def test_typescript_path_aliases_resolve(self):
+        # '@/x' is not a package: tsconfig.json says where it lives.
+        tree = with_change(JS_APP, 'tsconfig.json',
+                           '{\n  // comments are allowed here\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } },\n}\n')
+        tree['src/aliased.js'] = "import api from '@/core/api';\nimport lost from '@/core/gone';\n"
+        graph = impact_graph.Graph(tree)
+        self.assertEqual(graph.edges['src/aliased.js'], {'src/core/api.js'})
+        self.assertNotIn('tsconfig.json', graph.files)
+        self.assertEqual((graph.resolution['project_unresolved'], graph.unresolved), (1, 1))
+        self.assertEqual(graph.blind_spots, [{'file': 'src/aliased.js', 'line': 2, 'spec': '@/core/gone',
+                                             'reason': 'project import that does not resolve'}])
+        self.assertIn('src/aliased.js', graph.reached_by['src/core/api.js'])
+
+    def test_a_file_python_cannot_parse_falls_back_to_the_text(self):
+        tree = with_change(PY_APP, 'ui/window.py', 'import kernel\nprint "python 2"\n')
+        graph = impact_graph.Graph(tree)
+        self.assertEqual(graph.edges['ui/window.py'], {'kernel/__init__.py'})
+
+    def test_code_graph_graph_is_imported_in_any_language(self):
+        # What devcicm/code-graph writes for a C# project. Teseo does not read C#:
+        # it reads the graph, and the kernel comes out the same way.
+        document = {
+            'nodes': [
+                {'id': 'src/Program.cs', 'kind': 'file', 'isTest': False, 'role': 'entry'},
+                {'id': 'src/Api/Orders.cs', 'kind': 'file', 'isTest': False, 'role': 'leaf'},
+                {'id': 'src/Core/Engine.cs', 'kind': 'file', 'isTest': False, 'role': 'hub'},
+                {'id': 'src/Core/Config.cs', 'kind': 'file', 'isTest': False, 'role': 'module'},
+                {'id': 'tests/EngineTests.cs', 'kind': 'file', 'isTest': True, 'role': 'test'},
+                {'id': 'pkg:System.Linq', 'kind': 'external', 'isTest': False, 'role': 'external'},
+            ],
+            'edges': [
+                # Two entry modules: nothing in the program imports Program.cs or Orders.cs.
+                {'source': 'src/Program.cs', 'target': 'src/Core/Engine.cs', 'kind': 'using', 'specs': ['MyApp.Core.Engine'], 'lines': [1]},
+                {'source': 'src/Api/Orders.cs', 'target': 'src/Core/Engine.cs', 'kind': 'using', 'specs': ['MyApp.Core.Engine'], 'lines': [3]},
+                {'source': 'src/Core/Engine.cs', 'target': 'src/Core/Config.cs', 'kind': 'dynamic', 'specs': ['./Config.cs'], 'lines': [7]},
+                {'source': 'src/Program.cs', 'target': 'pkg:System.Linq', 'kind': 'external', 'external': True, 'specs': ['System.Linq'], 'lines': [4]},
+                {'source': 'src/Api/Orders.cs', 'target': 'src/Core/Config.cs', 'kind': 'bridge', 'specs': ['GET /orders'], 'lines': [9]},
+                {'source': 'tests/EngineTests.cs', 'target': 'src/Core/Engine.cs', 'kind': 'using', 'specs': ['MyApp.Core.Engine'], 'lines': [1]},
+            ],
+        }
+        graph = impact_graph.Graph.from_code_graph(document)
+        self.assertEqual(graph.entries, ['src/Api/Orders.cs', 'src/Program.cs'])  # the test is no user
+        self.assertEqual(graph.edges['src/Api/Orders.cs'], {'src/Core/Engine.cs'})  # the HTTP bridge is no module load
+        self.assertEqual(sorted(graph.kernel()), ['src/Core/Config.cs', 'src/Core/Engine.cs'])
+        impact = graph.impact(['src/Core/Engine.cs'])
+        self.assertEqual((impact['grade'], impact['span']['entrypoints'], impact['span']['dependents']), ('KERNEL', 2, 2))
+        self.assertEqual(impact['trace'][0]['chain'], ['src/Api/Orders.cs', 'src/Core/Engine.cs'])
+        self.assertEqual(graph.resolution['resolved'], 3)
+        self.assertEqual(graph.resolution['external'], 1)  # only there because of --externals
+        # The branch deletes Engine.cs and nothing else changes: at the tip code-graph files
+        # the imports of it under "external", which is what tells the regression apart.
+        tip = json.loads(json.dumps(document))
+        tip['nodes'] = [n for n in tip['nodes'] if n['id'] != 'src/Core/Engine.cs']
+        for edge in tip['edges']:
+            if edge['target'] == 'src/Core/Engine.cs':
+                if edge['source'] == 'tests/EngineTests.cs':
+                    continue
+                edge.update(target='pkg:' + edge['specs'][0], external=True)
+        broken, _ = impact_graph.unresolved_internals(graph, impact_graph.Graph.from_code_graph(tip))
+        self.assertEqual([(b['importer'], b['spec'], b['resolved_to']) for b in broken],
+                         [('src/Api/Orders.cs', 'MyApp.Core.Engine', 'src/Core/Engine.cs'),
+                          ('src/Program.cs', 'MyApp.Core.Engine', 'src/Core/Engine.cs')])
+        # A graph made without --externals cannot show that: it is said, not assumed.
+        bare = json.loads(json.dumps(document))
+        bare['nodes'] = [n for n in bare['nodes'] if n['kind'] == 'file']
+        bare['edges'] = [e for e in bare['edges'] if not e.get('external')]
+        self.assertEqual(impact_graph.Graph.from_code_graph(bare).resolution['external'], 0)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node on PATH')
+    def test_the_code_graph_runner_is_opt_in_and_runs_what_it_is_told(self):
+        # A stand-in for analyze.mjs: it writes the graph it is given, so the
+        # orchestration is tested without the tool.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            analyzer = root / 'analyze.mjs'
+            analyzer.write_text("import { writeFileSync } from 'node:fs';\n"
+                                "const args = process.argv.slice(2);\n"
+                                "if (!args.includes('--externals')) process.exit(3);\n"
+                                "writeFileSync(args[args.indexOf('--out') + 1], "
+                                "JSON.stringify({nodes: [{id: 'a.cs', kind: 'file'}, {id: 'b.cs', kind: 'file'}], "
+                                "edges: [{source: 'a.cs', target: 'b.cs', kind: 'using', specs: ['B']}]}));\n",
+                                encoding='utf-8')
+            (root / 'src').mkdir()
+            graph = impact_graph.code_graph_of(root / 'src', analyzer)
+            self.assertEqual((graph.entries, graph.edges['a.cs']), (['a.cs'], {'b.cs'}))
+            with self.assertRaisesRegex(Blocked, 'CODE_GRAPH_NOT_FOUND'):
+                impact_graph.code_graph_of(root / 'src', root / 'missing.mjs')
+            broken_analyzer = root / 'broken.mjs'
+            broken_analyzer.write_text('process.exit(1);', encoding='utf-8')
+            with self.assertRaisesRegex(Blocked, 'CODE_GRAPH_FAILED'):
+                impact_graph.code_graph_of(root / 'src', broken_analyzer)
 
     @unittest.skipUnless(GIT, 'needs /usr/bin/git')
     def test_sources_of_a_commit_come_from_git_without_writing(self):

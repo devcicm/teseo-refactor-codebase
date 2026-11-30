@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -231,6 +232,80 @@ class KernelDerived(unittest.TestCase):
         self.assertEqual(plan['kernel']['source'], 'external graph')
         self.assertEqual([k['module'] for k in plan['kernel']['kernel']],
                          ['kernel/__init__.py', 'kernel/config.py', 'kernel/engine.py'])
+
+    def code_graph_json(self):
+        """What analyze.mjs would write for KERNEL_APP: any language, same shape."""
+        return {'nodes': [{'id': f, 'kind': 'file', 'isTest': False} for f in KERNEL_APP],
+                'edges': [{'source': s, 'target': t, 'kind': 'using', 'specs': [t], 'lines': [1]} for s, t in
+                          (('main.py', 'kernel/__init__.py'), ('main.py', 'ui/__init__.py'),
+                           ('cli.py', 'kernel/__init__.py'), ('cli.py', 'lib/__init__.py'),
+                           ('kernel/__init__.py', 'kernel/engine.py'), ('kernel/__init__.py', 'kernel/config.py'),
+                           ('kernel/engine.py', 'kernel/config.py'), ('ui/__init__.py', 'ui/window.py'),
+                           ('lib/__init__.py', 'lib/io.py'))]}
+
+    def test_a_code_graph_json_derives_the_kernel_for_any_language(self):
+        graph_file = Path(self.temp.name) / 'cg.json'
+        graph_file.write_text(json.dumps(self.code_graph_json()), encoding='utf-8')
+        process = subprocess.run([sys.executable, str(SCRIPTS / 'integration_order.py'), '--repo', str(self.repo),
+                                  '--baseline', self.base, '--branches', ','.join(KERNEL_BRANCHES),
+                                  '--code-graph', str(graph_file)], capture_output=True, text=True)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        plan = json.loads(process.stdout)
+        self.assertEqual(plan['kernel']['source'], 'code-graph graph.json (baseline only)')
+        self.assertEqual([k['module'] for k in plan['kernel']['kernel']],
+                         ['kernel/__init__.py', 'kernel/config.py', 'kernel/engine.py'])
+        # Without the tip graphs nothing is called broken: it is said, not assumed.
+        self.assertIsNone(plan['impact']['feat/breaks']['broken_imports'])
+        self.assertIsNone(plan['impact']['feat/breaks']['unusable'])
+        self.assertEqual(plan['impact']['feat/breaks']['criticality'], 'KERNEL')
+        self.assertEqual(plan['kernel']['resolution']['resolved'], 9)
+
+    def test_graph_sources_are_mutually_exclusive(self):
+        graph_file = Path(self.temp.name) / 'cg.json'
+        graph_file.write_text(json.dumps({'edges': [['cli.py', 'kernel/__init__.py']]}), encoding='utf-8')
+        process = subprocess.run([sys.executable, str(SCRIPTS / 'integration_order.py'), '--repo', str(self.repo),
+                                  '--baseline', self.base, '--branches', 'feat/ui',
+                                  '--graph', str(graph_file), '--code-graph', str(graph_file)],
+                                 capture_output=True, text=True)
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(json.loads(process.stdout)['reason'], 'ONE_GRAPH_SOURCE_AT_A_TIME')
+
+    @unittest.skipUnless(shutil.which('node'), 'the analyzer stand-in needs node on PATH')
+    def test_run_code_graph_orders_on_every_tip(self):
+        # A stand-in for analyze.mjs: it ignores the directory and writes a fixed
+        # graph, so what is tested is the orchestration, not the analyzer.
+        analyzer = Path(self.temp.name) / 'analyze.mjs'
+        analyzer.write_text(
+            "import { writeFileSync } from 'node:fs';\n"
+            "const args = process.argv.slice(2);\n"
+            "if (!args.includes('--externals')) process.exit(3);\n"
+            "const graph = " + json.dumps(self.code_graph_json()) + ";\n"
+            "writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify(graph));\n", encoding='utf-8')
+        process = subprocess.run([sys.executable, str(SCRIPTS / 'integration_order.py'), '--repo', str(self.repo),
+                                  '--baseline', self.base, '--branches', ','.join(KERNEL_BRANCHES),
+                                  '--run-code-graph', str(analyzer)], capture_output=True, text=True)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        plan = json.loads(process.stdout)
+        self.assertEqual(plan['kernel']['source'], 'code-graph run on the baseline and on every branch tip')
+        self.assertEqual(plan['kernel']['resolution']['resolved'], 9)
+        # The tip graph comes from the same stand-in: nothing resolves differently,
+        # so no import is called broken even though feat/breaks deleted a file.
+        self.assertEqual(plan['impact']['feat/breaks']['broken_imports'], [])
+        self.assertFalse(plan['impact']['feat/breaks']['unusable'])
+
+    def test_broken_imports_with_the_built_in_scan(self):
+        process = subprocess.run([sys.executable, str(SCRIPTS / 'integration_order.py'), '--repo', str(self.repo),
+                                  '--baseline', self.base, '--branches', 'feat/breaks,feat/ui'],
+                                 capture_output=True, text=True)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        plan = json.loads(process.stdout)
+        broken = plan['impact']['feat/breaks']
+        self.assertEqual((broken['criticality'], broken['unusable']), ('BREAKS_IMPORT', True))
+        self.assertEqual(broken['stops_loading'], ['cli.py', 'main.py'])
+        self.assertEqual([(b['importer'], b['spec'], b['resolved_to']) for b in broken['broken_imports']],
+                         [('kernel/__init__.py', '.config', 'kernel/config.py'),
+                          ('kernel/engine.py', '.config', 'kernel/config.py')])
+        self.assertEqual(plan['kernel']['source'], 'built-in scan of the baseline')
 
 
 if __name__ == '__main__':

@@ -236,11 +236,27 @@ y `BLOCKED` que un contrato crítico falló o el aislamiento no es confiable.
 
 ## 6. Integración opcional con Code Graph
 
-`devcicm/code-graph` ofrece análisis estructural y señales de impacto. Puede
-proporcionar nodos y relaciones **como observaciones** bajo un adaptador
-opcional. Teseo deberá verificar su procedencia y no convertir puntuaciones de
-riesgo ni inferencias en autorizaciones. No impone Node ni dependencia
-obligatoria al protocolo de refactor.
+`devcicm/code-graph` es el lector de estructuras para los lenguajes que el
+escaneo de `impact_graph.py` no alcanza (C#, Java, Go, Rust, PHP, …), y también
+para lo que un escaneo de texto no ve: cargas dinámicas, reexports y símbolos a
+través de barrels. Tres modos, por orden de preferencia:
+
+1. **Escaneo integrado** (por defecto): Python y JS/TS, sin ejecutar nada.
+2. **`--code-graph graph.json`**: se importa el `graph.json` que code-graph ya
+   escribió. Sólo cubre el baseline: no hay punta de rama y nada se marca como
+   import roto. Teseo no ejecuta nada.
+3. **`--run-code-graph analyze.mjs`**: Teseo ejecuta code-graph sobre el
+   baseline y sobre la punta de cada rama. Es opt-in y es el único lugar donde
+   estos scripts lanzan un programa: ejecuta `node` y el analizador que el
+   coordinador nombra, nunca uno descubierto en el repo.
+
+En todos los casos code-graph aporta **observaciones**, no autorizaciones: sus
+puntuaciones de riesgo ni sus inferencias se convierten en permisos. Lo que él
+decide que resuelve, Teseo lo toma como dado y su `warnings` es parte de la
+evidencia; las relaciones declaradas (`@rel`) y los puentes HTTP no se siguen
+como cargas de módulos. No impone Node ni dependencia obligatoria al protocolo
+de refactor: sin code-graph, el escaneo integrado sigue funcionando y reporta
+lo que no ve.
 
 ## 7. Plataformas y versiones
 

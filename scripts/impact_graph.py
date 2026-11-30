@@ -7,13 +7,20 @@ nothing works. For a changed file the impact is its span (which entry modules
 reach it, how many modules depend on it, how deep) and its trace (one import
 chain per entry module).
 
-Static import resolution is a minimum estimate. An import that cannot be
-resolved is counted and, at a branch tip, reported: a project import that
-stopped resolving means a module that no longer loads. That is a candidate
-until the compile gate confirms it.
+Static import resolution is a minimum estimate, so it is measured: every import
+falls into a category (resolved, external, project import that does not
+resolve, dynamic without a literal path, optional, ambiguous) and the ones the
+scan cannot see are listed with their location. An import that stopped
+resolving at a branch tip means a module that no longer loads. That is a
+candidate until the compile gate confirms it.
+
+Two engines build the graph. The built-in scan reads Python and JS/TS. For any
+other language, devcicm/code-graph does the reading and its graph.json is
+imported; running it is opt-in, because it executes node and the analyzer.
 """
 from __future__ import annotations
 import argparse
+import ast
 from collections import deque
 import io
 import json
@@ -35,22 +42,34 @@ SKIP_DIRS = {'.git', '.hg', '.svn', 'node_modules', 'vendor', 'dist', 'build', '
 JS_SUFFIXES = {'.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'}
 ASSET_SUFFIXES = {'.json', '.css', '.scss', '.less', '.svg', '.png', '.jpg', '.txt', '.wasm'}
 SOURCE_SUFFIXES = JS_SUFFIXES | {'.py'}
+ALIAS_FILES = {'tsconfig.json', 'jsconfig.json'}
 MAX_SOURCE = 1_000_000
 MAX_MODULES = 20000
 KERNEL_THRESHOLD = 0.9
 MAX_TRACES = 25
+MAX_BLIND_SPOTS = 25
+CODE_GRAPH_TIMEOUT = 120
+NON_LITERAL = '<dynamic>'
+NOT_A_LOAD = ('relation', 'bridge')   # declared or inferred relations, HTTP bridges
+CATEGORIES = ('resolved', 'external', 'project_unresolved', 'dynamic_unresolved', 'optional', 'ambiguous')
 
 PY_LINE = re.compile(r'^[ \t]*(?:import\s+(?P<mods>[\w.]+(?:\s*,\s*[\w.]+)*)'
                      r'|from\s+(?P<dots>\.*)(?P<mod>[\w.]*)(?:[ \t]+import[ \t]+'
                      r'(?P<names>\((?:[\w.,*]|\s)*\)|[\w.,* \t]+))?)', re.M)
 PY_MAIN = re.compile(r'^if\s+__name__\s*==\s*[\'"]__main__[\'"]\s*:', re.M)
 PY_SCRIPTS = {'__main__.py', 'manage.py', 'wsgi.py', 'asgi.py'}
+PY_TRY = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, 'TryStar') else ())
+PY_GUARDS = ('ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException')
 JS_LINE = re.compile(r"""(?:\b(?:import|export)\s+(?:type\s+)?[\w*\s{},$]*?\s*(?:from\s*)?"""
                      r"""|\brequire\s*\(\s*|\bimport\s*\(\s*)(?P<q>['"])(?P<spec>[^'"\n]+)(?P=q)""")
+JS_DYNAMIC = re.compile(r"""\b(?:import|require)\s*\(\s*(?!['"])""")
 TEST_DIRS = {'tests', 'test', '__tests__', '__mocks__', 'spec', 'specs', 'testing'}
-LIMITATIONS = ['Static import resolution is a minimum estimate: a dynamic import or an alias it cannot see hides a dependency',
-               'Python and JS/TS imports are read from the text (comments and strings included); other languages need --graph',
+LIMITATIONS = ['Static import resolution is a minimum estimate: what it cannot see is counted in "resolution" and listed in "blind_spots"',
+               'The built-in scan reads Python (ast) and JS/TS (text); other languages come from code-graph',
                'A module is critical by what reaches it, not by what the change does to it: only the compile gate says whether it breaks']
+CODE_GRAPH_LIMITATIONS = ['code-graph decides what resolves: see its "warnings" for what it skipped',
+                          'Only edges that load a module are followed; @rel relations and HTTP bridges are not',
+                          'Without --externals, code-graph leaves out every import that resolves to nothing']
 
 
 def is_test(rel):
@@ -92,90 +111,220 @@ def module_file(folder, parts, files):
     return None
 
 
-def python_imports(rel, text, files, index):
-    """(kind, spec, target, flaggable) per import of one Python file.
+def _absolute(spec, index, tops, out, line, guarded):
+    """An absolute Python import and the __init__.py of every package it loads."""
+    found = index.get(spec, [])
+    target = unique(found)
+    ambiguous = len(found) > 1
+    # flaggable: it belongs to this project and nothing absorbs its failure
+    out.append(('ambiguous' if ambiguous else 'absolute', spec, target,
+                (target is not None or spec.split('.')[0] in tops) and not guarded, line, guarded))
+    if target is not None:
+        parts = spec.split('.')
+        for size in range(1, len(parts)):  # 'import a.b.c' loads a/__init__.py, a/b/__init__.py...
+            ancestor = '.'.join(parts[:size])
+            if index.get(ancestor):
+                out.append(('absolute', ancestor, unique(index[ancestor]), False, line, guarded))
 
-    flaggable marks an import that belongs to this project: if it ever stops
-    resolving, a module no longer loads. Loading a module also runs the
+
+def python_imports(rel, text, files, index, tops):
+    """(kind, spec, target, flaggable, line, guarded) per import of one Python file.
+
+    Read with the ast module, so a dynamic import with a literal path is seen and
+    an import inside try/except ImportError is known to be optional. flaggable
+    marks an import that belongs to this project and is not optional: if it ever
+    stops resolving, a module no longer loads. Loading a module also runs the
     __init__.py of every package above it, so those are dependencies too.
     """
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return regex_python_imports(rel, text, files, index, tops)
+    guarded_nodes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, PY_TRY) and any(catches_import_error(h) for h in node.handlers):
+            guarded_nodes.update(id(n) for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom)))
+    out = []
+    folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
+    for node in ast.walk(tree):
+        guarded = id(node) in guarded_nodes
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _absolute(alias.name, index, tops, out, node.lineno, guarded)
+        elif isinstance(node, ast.ImportFrom):
+            names = [a.name for a in node.names if a.name != '*']
+            mod, level = node.module or '', node.level
+            if level == 0:
+                if mod:  # 'from x import y' may load the submodule x.y
+                    _absolute(mod, index, tops, out, node.lineno, guarded)
+                for name in names:
+                    sub = index.get(mod + '.' + name, []) if mod else []
+                    if len(sub) == 1:
+                        out.append(('absolute', mod + '.' + name, sub[0], False, node.lineno, guarded))
+                continue
+            parts = [p for p in mod.split('.') if p]
+            folders = folder.split('/') if folder else []
+            if level - 1 > len(folders):
+                out.append(('relative', '.' * level + mod, None, False, node.lineno, guarded))
+                continue  # above the tree root: nothing to resolve here
+            base = '/'.join(folders[:len(folders) - level + 1]) if level > 1 else folder
+            target = module_file(base, parts, files)
+            if target is None and not parts:
+                # 'from . import x' with no __init__.py: a namespace package, no file to point at
+                namespace = not base or any(f.startswith(base + '/') for f in files)
+                out.append(('relative', '.' * level, None, not namespace, node.lineno, guarded))
+            else:
+                out.append(('relative', '.' * level + mod, target, not guarded, node.lineno, guarded))
+            holder = '/'.join(([base] if base else []) + parts)
+            for name in names:
+                sub = module_file(holder, [name], files)
+                if sub and sub != target:
+                    out.append(('relative', '.' * level + mod + ('.' if mod else '') + name, sub, False, node.lineno, guarded))
+            walked = holder  # the package chain above the target runs on load
+            while walked and walked + '/__init__.py' in files:
+                out.append(('relative', walked + '/__init__.py', walked + '/__init__.py', False, node.lineno, guarded))
+                walked = walked.rsplit('/', 1)[0] if '/' in walked else ''
+        elif isinstance(node, ast.Call) and is_dynamic_import(node):
+            arg = node.args[0] if node.args else None
+            spec = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else NON_LITERAL
+            if spec == NON_LITERAL:
+                out.append(('dynamic', NON_LITERAL, None, False, node.lineno, guarded))
+            else:
+                mark = len(out)  # _absolute may append the packages above the target
+                _absolute(spec, index, tops, out, node.lineno, guarded)
+                kind = 'ambiguous' if out[mark][0] == 'ambiguous' else 'dynamic'
+                out[mark] = (kind,) + out[mark][1:]
+    return sorted(set(out))
+
+
+def is_dynamic_import(node):
+    func = node.func
+    return ((isinstance(func, ast.Name) and func.id == '__import__')
+            or (isinstance(func, ast.Attribute) and func.attr == 'import_module'))
+
+
+def catches_import_error(handler):
+    """True when the handler would absorb a failed import, including a bare except."""
+    if handler.type is None:
+        return True
+    tested = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    names = {n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else '' for n in tested}
+    return bool(names & set(PY_GUARDS))
+
+
+def regex_python_imports(rel, text, files, index, tops):
+    """Fallback for a file Python cannot parse; guarded imports are not recognised here."""
     out = []
     folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
     for found in PY_LINE.finditer(text):
+        line = text.count('\n', 0, found.start()) + 1
         if found.group('mods'):
             for spec in [s.strip() for s in found.group('mods').split(',') if s.strip()]:
-                out.append(('absolute', spec, unique(index.get(spec, [])), True))
-                parts = spec.split('.')
-                for size in range(1, len(parts)):  # 'import a.b.c' loads a/__init__.py, a/b/__init__.py...
-                    ancestor = '.'.join(parts[:size])
-                    if index.get(ancestor):
-                        out.append(('absolute', ancestor, unique(index[ancestor]), False))
+                _absolute(spec, index, tops, out, line, False)
             continue
         level, mod = len(found.group('dots')), found.group('mod')
-        # 'from x import y as z, w' may load the submodules x.y and x.w
-        names = [item.strip().lstrip('(').split()[0] for item in (found.group('names') or '').split(',')
-                 if item.strip().lstrip('(').split()[0] != 'as']
+        names = []  # 'from x import y as z, w': y and w may be submodules
+        for item in (found.group('names') or '').split(','):
+            words = item.strip().lstrip('(').split()
+            if words and words[0] not in ('as', '*'):
+                names.append(words[0])
         if level == 0:
-            target = unique(index.get(mod, [])) if mod else None
-            out.append(('absolute', mod, target, True))
+            if mod:
+                _absolute(mod, index, tops, out, line, False)
             for name in names:
-                sub = unique(index.get(mod + '.' + name, [])) if mod else None
-                if sub:
-                    out.append(('absolute', mod + '.' + name, sub, False))
+                sub = index.get(mod + '.' + name, []) if mod else []
+                if len(sub) == 1:
+                    out.append(('absolute', mod + '.' + name, sub[0], False, line, False))
             continue
         parts = [p for p in mod.split('.') if p]
         folders = folder.split('/') if folder else []
         if level - 1 > len(folders):
-            out.append(('relative', '.' * level + mod, None, False))  # above the tree root: nothing to resolve here
+            out.append(('relative', '.' * level + mod, None, False, line, False))
             continue
         base = '/'.join(folders[:len(folders) - level + 1]) if level > 1 else folder
         target = module_file(base, parts, files)
-        if target is None and not parts:
-            # 'from . import x' with no __init__.py: a namespace package, no file to point at
-            namespace = not base or any(f.startswith(base + '/') for f in files)
-            out.append(('relative', '.' * level, None, not namespace))
-        else:
-            out.append(('relative', '.' * level + mod, target, True))
+        namespace = target is None and not parts and (not base or any(f.startswith(base + '/') for f in files))
+        out.append(('relative', '.' * level + mod, target, target is not None or not namespace, line, False))
         holder = '/'.join(([base] if base else []) + parts)
         for name in names:
             sub = module_file(holder, [name], files)
             if sub and sub != target:
-                out.append(('relative', '.' * level + mod + ('.' if mod else '') + name, sub, False))
-        walked = holder
-        while walked and walked + '/__init__.py' in files:
-            out.append(('relative', walked + '/__init__.py', walked + '/__init__.py', False))
-            walked = walked.rsplit('/', 1)[0] if '/' in walked else ''
+                out.append(('relative', '.' * level + mod + ('.' if mod else '') + name, sub, False, line, False))
     return sorted(set(out))
 
 
-def js_imports(rel, text, files):
-    """(kind, spec, target, flaggable) per import, require or dynamic import of one JS/TS file."""
+def strip_jsonc(text):
+    """tsconfig files allow comments and trailing commas."""
+    text = re.sub(r'(^|[\s,{}\[,])//.*', r'\1', text)
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return re.sub(r',\s*([}\]])', r'\1', text)
+
+
+def path_aliases(tree):
+    """'paths' of a tsconfig.json or jsconfig.json at the root: the '@/*' style aliases."""
+    aliases = []
+    for name in ('tsconfig.json', 'jsconfig.json'):
+        if name not in tree:
+            continue
+        try:
+            options = json.loads(strip_jsonc(tree[name])).get('compilerOptions') or {}
+        except ValueError:
+            continue
+        base = (options.get('baseUrl') or '').strip('/')
+        for prefix, targets in (options.get('paths') or {}).items():
+            if prefix.endswith('*') and targets and isinstance(targets[0], str):
+                target = targets[0][:-1] if targets[0].endswith('*') else targets[0]
+                aliases.append((prefix[:-1], posixpath.normpath(posixpath.join(base, target))))
+    return sorted(aliases, key=lambda alias: -len(alias[0]))  # the longest prefix wins
+
+
+def js_imports(rel, text, files, aliases=()):
+    """(kind, spec, target, flaggable, line, guarded) per import, require or dynamic import."""
     out = []
     for found in JS_LINE.finditer(text):
+        line = text.count('\n', 0, found.start()) + 1
         spec = found.group('spec')
         target = None
         if spec.startswith('.'):
-            base = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
-            candidates = [base] + [base + s for s in sorted(JS_SUFFIXES)]
-            candidates += [base + '/index' + s for s in sorted(JS_SUFFIXES)]
-            if base.endswith(('.js', '.jsx')):  # TypeScript resolves './x.js' to x.ts
-                stem = base.rsplit('.', 1)[0]
-                candidates += [stem + '.ts', stem + '.tsx']
-            target = next((c for c in candidates if c in files), None)
-        kind = 'relative' if spec.startswith('.') else 'package'
-        flaggable = kind == 'relative' and PurePosixPath(spec).suffix not in ASSET_SUFFIXES
-        out.append((kind, spec, target, flaggable))
+            kind = 'relative'
+            candidates = candidates_from(posixpath.dirname(rel), spec)
+        else:
+            alias = next(((prefix, base) for prefix, base in aliases if spec.startswith(prefix)), None)
+            kind = 'package' if alias is None else 'alias'
+            candidates = [] if alias is None else candidates_from('', posixpath.join(alias[1], spec[len(alias[0]):]))
+        # An asset (a stylesheet, a json file) is no module: it is not this graph's business.
+        flaggable = kind != 'package' and PurePosixPath(spec).suffix not in ASSET_SUFFIXES
+        target = next((c for c in candidates if c in files), None)
+        out.append((kind, spec, target, flaggable, line, False))
+    for found in JS_DYNAMIC.finditer(text):
+        out.append(('dynamic', NON_LITERAL, None, False, text.count('\n', 0, found.start()) + 1, False))
     return sorted(set(out))
 
 
+def candidates_from(folder, spec):
+    """The files a JS/TS import path may denote, in resolution order."""
+    base = posixpath.normpath(posixpath.join(folder, spec))
+    candidates = [base] + [base + s for s in sorted(JS_SUFFIXES)]
+    candidates += [base + '/index' + s for s in sorted(JS_SUFFIXES)]
+    if base.endswith(('.js', '.jsx')):  # TypeScript resolves './x.js' to x.ts
+        stem = base.rsplit('.', 1)[0]
+        candidates += [stem + '.ts', stem + '.tsx']
+    return candidates
+
+
 def load_tree(root, limit=MAX_MODULES):
-    """{relative posix path: text} of the Python and JS/TS sources under a directory."""
+    """{relative posix path: text} of the Python and JS/TS sources under a directory.
+
+    A tsconfig.json or jsconfig.json at the root comes along, for its path aliases.
+    """
     root = Path(root).resolve()
     tree = {}
     for base, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not (Path(base) / d).is_symlink())
         for name in sorted(names):
-            if PurePosixPath(name).suffix not in SOURCE_SUFFIXES or (Path(base) / name).is_symlink():
+            suffix = PurePosixPath(name).suffix
+            wanted = suffix in SOURCE_SUFFIXES or (name in ALIAS_FILES and Path(base) == root)
+            if not wanted or (Path(base) / name).is_symlink():
                 continue
             rel = (Path(base) / name).relative_to(root).as_posix()
             try:
@@ -183,16 +332,15 @@ def load_tree(root, limit=MAX_MODULES):
             except (OSError, Denied, ValueError):
                 continue
             if len(tree) >= limit:
-                raise Blocked(f'TOO_MANY_MODULES: more than {limit} Python and JS/TS files')
+                raise Blocked(f'TOO_MANY_MODULES: more than {limit} source files')
     return tree
 
 
-def from_git(repo, treeish):
-    """Sources of a commit or branch, read with 'git archive'; the repository is never written.
+def materialise(repo, treeish):
+    """Extract a commit or branch with 'git archive' into a new temporary directory.
 
-    Everything is archived but only source files are extracted to the temporary
-    directory. A path marked export-ignore in .gitattributes is left out by git:
-    the graph will not contain it.
+    The caller removes it. The repository is never written. Regular files only,
+    inside the directory: no links, no devices, no traversal.
     """
     if not TRUSTED_GIT:
         raise Blocked('TRUSTED_GIT_UNAVAILABLE')
@@ -203,20 +351,61 @@ def from_git(repo, treeish):
         raise Blocked('GIT_TIMEOUT: git archive') from exc
     if process.returncode:
         raise Blocked('git archive failed: ' + process.stderr.decode('utf-8', 'replace')[:300])
-    temp = tempfile.mkdtemp(prefix='teseo-tree-')
+    temp = Path(tempfile.mkdtemp(prefix='teseo-tree-'))
     try:
-        root = Path(temp)
         with tarfile.open(fileobj=io.BytesIO(process.stdout)) as archive:
-            # Regular source files only, inside the directory: no links, no devices, no traversal.
             for member in archive:
                 path = PurePosixPath(member.name)
-                if (not member.isfile() or path.is_absolute() or '..' in path.parts
-                        or path.suffix not in SOURCE_SUFFIXES):
+                if not member.isfile() or path.is_absolute() or '..' in path.parts:
                     continue
-                dest = root.joinpath(*path.parts)
+                dest = temp.joinpath(*path.parts)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.extractfile(member).read())
-        return load_tree(root)
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+    return temp
+
+
+def from_git(repo, treeish):
+    """Sources of a commit or branch, read with 'git archive'."""
+    temp = materialise(repo, treeish)
+    try:
+        return load_tree(temp)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def code_graph_of(directory, analyzer):
+    """Run devcicm/code-graph's analyze.mjs on a directory and import its graph.
+
+    Opt-in: this executes `node` from PATH and the analyzer the caller names.
+    Nothing else in this module runs a program.
+    """
+    node = shutil.which('node')
+    analyzer = Path(analyzer)
+    if node is None:
+        raise Blocked('NODE_UNAVAILABLE: code-graph needs Node.js 22 or newer')
+    if not analyzer.is_file():
+        raise Blocked('CODE_GRAPH_NOT_FOUND: ' + str(analyzer))
+    handle, out = tempfile.mkstemp(prefix='teseo-cg-', suffix='.json')
+    os.close(handle)
+    try:
+        process = subprocess.run([node, str(analyzer), str(Path(directory).resolve()), '--out', out, '--externals'],
+                                 capture_output=True, check=False, timeout=CODE_GRAPH_TIMEOUT)
+        if process.returncode:
+            raise Blocked('CODE_GRAPH_FAILED: ' + process.stderr.decode('utf-8', 'replace')[:300])
+        return Graph.from_code_graph(json.loads(Path(out).read_text(encoding='utf-8')), tree=load_tree(directory))
+    except subprocess.TimeoutExpired as exc:
+        raise Blocked('CODE_GRAPH_TIMEOUT') from exc
+    finally:
+        os.unlink(out)
+
+
+def code_graph_from_git(repo, treeish, analyzer):
+    temp = materialise(repo, treeish)
+    try:
+        return code_graph_of(temp, analyzer)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
@@ -242,44 +431,66 @@ class Graph:
                 name = dotted(rel, self.files)
                 if name:
                     self.index.setdefault(name, []).append(rel)
-        self.raw = {}
-        self.edges = {f: set() for f in self.files}
-        self.unresolved = 0
+        self.tops = {name.split('.')[0] for name in self.index}
+        self.aliases = path_aliases(tree)
+        self.raw, self.edges = {}, {}
         for rel in sorted(self.files):
             text = tree[rel]
-            imports = python_imports(rel, text, self.files, self.index) if rel.endswith('.py') else js_imports(rel, text, self.files)
+            if rel.endswith('.py'):
+                imports = python_imports(rel, text, self.files, self.index, self.tops)
+            else:
+                imports = js_imports(rel, text, self.files, self.aliases)
             self.raw[rel] = imports
-            for _, _, target, flag in imports:
-                if target is None:
-                    self.unresolved += flag
-                elif target != rel:  # 'from . import x' names the package the file already is
-                    self.edges[rel].add(target)
+            self.edges[rel] = {t for _, _, t, _, _, _ in imports if t is not None and t != rel}
         self.program = {f for f in self.files if not is_test(f)}
-        self._link()
-        tops = sorted(f for f in self.program if not self.importers.get(f))
-        scripts = [f for f in tops if f.endswith('.py') and (PY_MAIN.search(tree[f]) or PurePosixPath(f).name in PY_SCRIPTS)]
-        if scripts:
-            # A Python module with no main guard that nothing imports is public API or dead
-            # code: it is no user of anything, so it does not dilute the ratios.
-            self.unimported = [f for f in tops if f not in scripts]
-        else:
-            self.unimported = []
-        self._reach(scripts or tops)
+        self._finish(tree)
+
+    @classmethod
+    def from_code_graph(cls, document, tree=None):
+        """Import a graph made by devcicm/code-graph (analyze.mjs --out graph.json --externals).
+
+        Any language it reads is read here. Only edges that load a module are
+        followed: declared (@rel) and inferred relations and HTTP bridges are not.
+        """
+        nodes = {n['id']: n for n in document.get('nodes', [])}
+        files = {i for i, n in nodes.items() if n.get('kind') == 'file'}
+        graph = cls.__new__(cls)
+        graph.files, graph.index, graph.aliases = files, {}, []
+        graph.tops = {f.split('/')[0] for f in files}
+        graph.program = {f for f in files if not nodes[f].get('isTest')}
+        graph.raw = {f: [] for f in files}
+        graph.edges = {f: set() for f in files}
+        for edge in document.get('edges', []):
+            source, target, kind = edge.get('source'), edge.get('target'), edge.get('kind')
+            if source not in graph.program or kind in NOT_A_LOAD:
+                continue
+            spec = (edge.get('specs') or [kind])[0]
+            line = (edge.get('lines') or [0])[0]
+            if edge.get('external') or target not in files:
+                # code-graph files a project import that resolves to nothing under
+                # "external" too, so it stays flaggable.
+                graph.raw[source].append(('relative' if spec.startswith('.') else 'package',
+                                          spec, None, True, line, False))
+                continue
+            graph.raw[source].append(('absolute', spec, target, True, line, False))
+            if target in graph.program:  # tests are no dependency of the program
+                graph.edges[source].add(target)
+        graph._finish(tree)
+        return graph
 
     @classmethod
     def from_edges(cls, edges, entrypoints=None):
-        """A graph supplied from outside (Code Graph or any analyzer): [[importer, imported], ...]."""
+        """A graph supplied from outside: [[importer, imported], ...] with optional entrypoints."""
         graph = cls.__new__(cls)
         graph.files = {f for edge in edges for f in edge}
-        graph.index, graph.raw, graph.unresolved, graph.program, graph.unimported = {}, {}, 0, set(graph.files), []
+        graph.index, graph.raw, graph.aliases = {}, {}, []
+        graph.tops = {f.split('/')[0] for f in graph.files}
+        graph.program = set(graph.files)
         graph.edges = {f: set() for f in graph.files}
         for importer, imported in edges:
             graph.edges[importer].add(imported)
-        graph._link()
-        if entrypoints:
-            graph._reach(sorted(set(entrypoints) & graph.files))
-        else:
-            graph._reach(sorted(f for f in graph.files if not graph.importers.get(f)))
+        graph.entrypoints_given = sorted(set(entrypoints) & graph.files) if entrypoints else None
+        graph._finish(None)
         return graph
 
     def _link(self):
@@ -288,6 +499,20 @@ class Graph:
         for importer in sorted(self.program):
             for target in self.edges.get(importer, ()):
                 self.importers.setdefault(target, set()).add(importer)
+
+    def _finish(self, tree):
+        self._link()
+        tops = sorted(f for f in self.program if not self.importers.get(f))
+        if getattr(self, 'entrypoints_given', None) is not None:
+            scripts, self.unimported = self.entrypoints_given, []
+        else:
+            scripts = [f for f in tops if f.endswith('.py') and PurePosixPath(f).name in PY_SCRIPTS
+                       or f.endswith('.py') and tree is not None and f in tree and PY_MAIN.search(tree[f])]
+            # A Python module with no main guard that nothing imports is public API or dead
+            # code: it is no user of anything, so it does not dilute the ratios.
+            self.unimported = [f for f in tops if f not in scripts]
+        self._reach(scripts or tops)
+        self._resolution()
 
     def _reach(self, entries):
         """For every entry module: what it reaches, and one shortest chain to each module."""
@@ -306,6 +531,40 @@ class Graph:
             self.parents[entry] = parents
             for node in parents:
                 self.reached_by[node].add(entry)
+
+    def _resolution(self):
+        """Every import into a category, and the ones this scan cannot see.
+
+        `external` is whatever this scan has no right to call a project import: a
+        package, or an absolute name whose first component is not one of the
+        project's. Keeping it out of `project_unresolved` is what makes that
+        number worth reading.
+        """
+        counts = dict.fromkeys(CATEGORIES, 0)
+        blind = []
+        for importer, imports in sorted(self.raw.items()):
+            for kind, spec, target, flag, line, guarded in imports:
+                if target is not None:
+                    counts['resolved'] += 1
+                    continue
+                if spec == NON_LITERAL:
+                    counts['dynamic_unresolved'] += 1
+                    blind.append({'file': importer, 'line': line, 'reason': 'import() without a literal path'})
+                elif kind == 'ambiguous':
+                    counts['ambiguous'] += 1
+                    blind.append({'file': importer, 'line': line, 'spec': spec, 'reason': 'two modules share this name'})
+                elif guarded:
+                    counts['optional'] += 1
+                elif kind == 'package':
+                    counts['external'] += 1  # from code-graph: a package, or an import that resolves to nothing
+                elif flag:
+                    counts['project_unresolved'] += 1
+                    blind.append({'file': importer, 'line': line, 'spec': spec, 'reason': 'project import that does not resolve'})
+                else:
+                    counts['external'] += 1
+        self.resolution = counts
+        self.blind_spots = blind[:MAX_BLIND_SPOTS]
+        self.unresolved = counts['project_unresolved'] + counts['ambiguous']
 
     def ratio(self, module):
         """Share of the entry modules that reach this module."""
@@ -341,7 +600,7 @@ class Graph:
         modules = sorted(set(changed))
         for module in modules:
             if module not in self.files:
-                per_file[module] = {'grade': 'UNKNOWN', 'reason': 'not a Python or JS/TS module of this tree'}
+                per_file[module] = {'grade': 'UNKNOWN', 'reason': 'not a module of this graph'}
                 continue
             reached = self.reached_by[module]
             per_file[module] = {'grade': grade(self.ratio(module), threshold), 'ratio': self.ratio(module),
@@ -373,61 +632,65 @@ def unresolved_internals(before, after):
     broken: imports that resolved at the baseline and no longer do, so a module
     that used to load no longer does. new: imports the branch added that point
     inside the project and do not resolve. Only `broken` is a regression: a new
-    one may be a guarded optional import (try/except ImportError), which looks
-    the same as a typo until the compile gate runs.
+    one may be a guarded optional import, which looks the same as a typo until
+    the compile gate runs.
     """
-    old = {(importer, kind, spec): target
-           for importer, imports in before.raw.items() for kind, spec, target, flag in imports}
-    tops = {name.split('.')[0] for name in before.index}
+    old = {(importer, spec): target for importer, imports in before.raw.items()
+           for kind, spec, target, flag, line, guarded in imports if spec != NON_LITERAL}
     broken, new = [], []
     for importer in sorted(after.raw):
-        for kind, spec, target, flag in after.raw[importer]:
-            if target is not None or not flag:
+        for kind, spec, target, flag, line, guarded in after.raw[importer]:
+            if target is not None or not flag or spec == NON_LITERAL:
                 continue
-            key = (importer, kind, spec)
-            was = old.get(key)
-            if was is not None:
-                broken.append({'importer': importer, 'spec': spec, 'resolved_to': was})
-            elif key not in old and (kind == 'relative' or spec.split('.')[0] in tops):
-                new.append({'importer': importer, 'spec': spec})
+            key = (importer, spec)
+            if old.get(key) is not None:
+                broken.append({'importer': importer, 'spec': spec, 'resolved_to': old[key], 'line': line})
+            elif key not in old and (kind == 'relative' or spec.split('.')[0].split('/')[0] in before.tops):
+                new.append({'importer': importer, 'spec': spec, 'line': line})
     return broken, new
 
 
-def summary(graph, threshold=KERNEL_THRESHOLD):
+def summary(graph, threshold=KERNEL_THRESHOLD, limitations=LIMITATIONS):
     derived = bool(graph.files)
     return {'status': 'DERIVED' if derived else 'UNVERIFIED',
-            'reason': None if derived else 'no Python or JS/TS module found: nothing is inferred',
+            'reason': None if derived else 'no module found: nothing is inferred',
             'modules': len(graph.files),
             'edges': sum(len(targets) for targets in graph.edges.values()),
-            'unresolved_imports': graph.unresolved,
+            'resolution': graph.resolution, 'blind_spots': graph.blind_spots,
             'entrypoints': [{'file': f, 'reaches': len(graph.parents[f])} for f in graph.entries],
             'unimported': graph.unimported,
             'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
                        for f, ratio in graph.kernel(threshold).items()],
-            'limitations': LIMITATIONS}
+            'limitations': limitations}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--repo', help='directory whose sources are read as they are')
-    ap.add_argument('--graph', help='JSON file with "edges": [[importer, imported], ...] and optional "entrypoints"')
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument('--repo', help='directory whose sources are read as they are')
+    source.add_argument('--graph', help='JSON with "edges": [[importer, imported], ...] and optional "entrypoints"')
+    source.add_argument('--code-graph', help='graph.json written by devcicm/code-graph')
+    source.add_argument('--run-code-graph', help='path to code-graph analyze.mjs: runs it on --repo (executes node)')
     ap.add_argument('--change', action='append', default=[], help='file to measure; repeatable')
     ap.add_argument('--kernel-threshold', type=float, default=KERNEL_THRESHOLD)
     a = ap.parse_args()
     try:
         if a.graph:
             document = json.loads(Path(a.graph).read_text(encoding='utf-8'))
-            graph = Graph.from_edges(document['edges'], document.get('entrypoints'))
-        elif a.repo:
-            graph = Graph(load_tree(Path(a.repo)))
+            graph, limitations = Graph.from_edges(document['edges'], document.get('entrypoints')), LIMITATIONS
+        elif a.code_graph:
+            graph = Graph.from_code_graph(json.loads(Path(a.code_graph).read_text(encoding='utf-8')))
+            limitations = LIMITATIONS + CODE_GRAPH_LIMITATIONS
+        elif a.run_code_graph:
+            graph, limitations = code_graph_of(a.repo, a.run_code_graph), LIMITATIONS + CODE_GRAPH_LIMITATIONS
         else:
-            ap.error('specify --repo DIR or --graph FILE')
+            graph, limitations = Graph(load_tree(Path(a.repo))), LIMITATIONS
         if not 0 < a.kernel_threshold <= 1:
             raise Blocked('INVALID_KERNEL_THRESHOLD')
-        result = summary(graph, a.kernel_threshold)
+        result = summary(graph, a.kernel_threshold, limitations)
         if a.change:
             result['impact'] = graph.impact(a.change, a.kernel_threshold)
-    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError) as exc:
+    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}))
         return 2
     print(json.dumps(result, indent=2))

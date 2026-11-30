@@ -25,8 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import (GIT_TIMEOUT, PATCH_SAFETY, TRUSTED_GIT, Blocked, git, git_command,
                        git_environment)
 from path_policy import authorized, components, Denied
-from impact_graph import (KERNEL_THRESHOLD, LIMITATIONS, MAX_TRACES, Graph as ImportGraph,
-                          from_git as sources_of, unresolved_internals)
+from impact_graph import (CODE_GRAPH_LIMITATIONS, KERNEL_THRESHOLD, LIMITATIONS, MAX_TRACES,
+                          Graph as ImportGraph, code_graph_from_git, from_git as sources_of,
+                          unresolved_internals)
 
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]{2,}')
 MERGE_TREE_WRITE_TREE = (2, 40)   # git merge-tree --write-tree --merge-base appeared here
@@ -158,16 +159,19 @@ def criticality(impact, broken):
     return impact['grade']   # KERNEL, SHARED, LOCAL, ISOLATED or UNKNOWN
 
 
-def kernel_report(graph, threshold, source):
+def kernel_report(graph, threshold, source, limitations=LIMITATIONS):
     derived = bool(graph.files)
     return {'status': 'DERIVED' if derived else 'UNVERIFIED',
-            'reason': None if derived else 'no Python or JS/TS module found: nothing is inferred',
+            'reason': None if derived else 'no module found: nothing is inferred',
             'source': source, 'threshold': threshold, 'modules': len(graph.files),
+            # What the scan could not see is part of the result: a kernel derived from
+            # ten unresolved dynamic imports is weaker than one derived from none.
+            'resolution': graph.resolution, 'blind_spots': graph.blind_spots,
             'entrypoints': [{'file': f, 'reaches': len(graph.parents[f])} for f in graph.entries],
             'unimported': graph.unimported,
             'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
                        for f, ratio in graph.kernel(threshold).items()],
-            'limitations': LIMITATIONS}
+            'limitations': list(limitations)}
 
 
 def branch_impact(graph, kernel_files, changed, threshold, tip=None):
@@ -199,7 +203,13 @@ def branch_impact(graph, kernel_files, changed, threshold, tip=None):
     return report
 
 
-def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, threshold=KERNEL_THRESHOLD):
+def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, threshold=KERNEL_THRESHOLD,
+         code_graph=None, analyzer=None):
+    """Propose an integration order. One of three sources builds the graph:
+    the built-in scan (default), a graph.json from code-graph (baseline only),
+    or code-graph itself run on the baseline and on every branch tip (opt-in:
+    it executes node and the analyzer the caller names).
+    """
     branches = list(branches)
     repo = Path(repo).resolve()
     if not branches or len(set(branches)) != len(branches):
@@ -219,7 +229,19 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
     deltas = {b: token_delta(repo, baseline, b) for b in branches}
     # The kernel is what (almost) every entry module of the baseline imports: it
     # comes from the code, not from directories someone has to name.
-    base = graph if graph is not None else ImportGraph(sources_of(repo, baseline))
+    if sum(source is not None for source in (graph, code_graph, analyzer)) > 1:
+        raise Blocked('ONE_GRAPH_SOURCE_AT_A_TIME')
+    if graph is not None:
+        base, tips, source, limits = graph, False, 'external graph', LIMITATIONS
+    elif code_graph is not None:
+        base = ImportGraph.from_code_graph(code_graph)
+        tips, source, limits = False, 'code-graph graph.json (baseline only)', LIMITATIONS + CODE_GRAPH_LIMITATIONS
+    elif analyzer is not None:
+        base = code_graph_from_git(repo, baseline, analyzer)
+        tips, source = True, 'code-graph run on the baseline and on every branch tip'
+        limits = LIMITATIONS + CODE_GRAPH_LIMITATIONS
+    else:
+        base, tips, source, limits = ImportGraph(sources_of(repo, baseline)), True, 'built-in scan of the baseline', LIMITATIONS
     kernel = base.kernel(threshold)
     derived_kernel = {b: sorted(p for p in changes[b] if p in kernel) for b in branches}
     declared_matched = {b: sorted(p for p in changes[b] if is_core(p, core_patterns)) for b in branches}
@@ -250,10 +272,13 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
         related[b].add(a)
 
     # Span, trace and broken imports per branch. A branch's own graph is read
-    # from its tip, unless the graph came from an external analyzer.
-    impact = {b: branch_impact(base, core[b], changes[b], threshold,
-                               None if graph is not None else ImportGraph(sources_of(repo, b)))
-              for b in branches}
+    # from its tip when the source can produce it; an imported graph.json says
+    # nothing about the tips, so no import is called broken.
+    def tip_of(branch):
+        if not tips:
+            return None
+        return code_graph_from_git(repo, branch, analyzer) if analyzer else ImportGraph(sources_of(repo, branch))
+    impact = {b: branch_impact(base, core[b], changes[b], threshold, tip_of(b)) for b in branches}
     critical = {b: bool(core[b]) or impact[b]['criticality'] in ('KERNEL', 'BREAKS_IMPORT')
                 for b in branches}
     order = propose_order(branches, critical, coupled, declared)
@@ -313,14 +338,13 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
         finally:
             merger.close()
     return {'status': 'PROPOSAL', 'baseline': baseline, 'branches': list(branches),
-            'kernel': kernel_report(base, threshold,
-                                    'external graph' if graph is not None else 'imports of the baseline'),
+            'kernel': kernel_report(base, threshold, source, limits),
             'changes': changes, 'core': core, 'core_patterns': core_patterns,
             'impact': impact, 'relations': relations, 'order': order, 'batches': batches, 'reasons': reasons,
             'simulation': simulation, 'gate': GATE,
             'limitations': ['Advisory only: the coordinator approves the order and performs the integration',
                             'The kernel is derived from static imports: a dynamic import or an alias the scan cannot see hides a dependency',
-                            'Only Python and JS/TS are read; for other languages supply --graph from an analyzer',
+                            'A graph.json imported with --code-graph knows the baseline only: no import is reported as broken for a branch',
                             'A module is critical by what reaches it, not by what the change does to it: the gate after every batch is not optional',
                             'Identifier overlap is a textual heuristic: it yields candidates, not confirmed conflicts',
                             'Files marked export-ignore in .gitattributes are not in the graph: git archive leaves them out']}
@@ -335,6 +359,10 @@ def main():
     ap.add_argument('--before', action='append', default=[], help='A,B: A must integrate before B')
     ap.add_argument('--graph', help='JSON with "edges": [[importer, imported], ...] and optional "entrypoints"; '
                                     'replaces the import scan of the baseline')
+    ap.add_argument('--code-graph', help='graph.json written by devcicm/code-graph (analyze.mjs --externals); '
+                                        'baseline only, any language it reads')
+    ap.add_argument('--run-code-graph', help='path to code-graph analyze.mjs: runs it on the baseline and on every '
+                                           'branch tip (executes node and that analyzer)')
     ap.add_argument('--kernel-threshold', type=float, default=KERNEL_THRESHOLD,
                     help='share of entry modules that must reach a module for it to be kernel (default 0.9)')
     a = ap.parse_args()
@@ -348,8 +376,9 @@ def main():
         if a.graph:
             document = json.loads(Path(a.graph).read_text(encoding='utf-8'))
             graph = ImportGraph.from_edges(document['edges'], document.get('entrypoints'))
+        code_graph = json.loads(Path(a.code_graph).read_text(encoding='utf-8')) if a.code_graph else None
         result = plan(a.repo, a.baseline, [b for b in a.branches.split(',') if b], patterns, before,
-                      graph, a.kernel_threshold)
+                      graph, a.kernel_threshold, code_graph, a.run_code_graph)
     except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}))
         return 2
