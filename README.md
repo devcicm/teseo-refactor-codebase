@@ -13,7 +13,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes. Los comandos que pintan parches llevan `--no-ext-diff --no-textconv`.
 - Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
-- Varios agentes en worktrees paralelos: orden de integración derivado del núcleo y del acoplamiento, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
+- Varios agentes en worktrees paralelos: el kernel se deriva de los imports del repo (módulos a los que llega todo punto de entrada); por cambio, criticidad, span y trazas, y si dejaría el programa sin arrancar. Con eso sale el orden de integración, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
 - Aserciones del código: inventario por lenguaje, qué flag puede apagarlas en ejecución, y qué se puede tocar de ellas en un refactor puro.
 
 ## Contrato verificable de versión y propósito
@@ -50,6 +50,7 @@ scripts/
   version_audit.py          # contrato de versión/propósito de la skill
   runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db
   integration_order.py      # orden y lotes de integración para ramas en paralelo
+  impact_graph.py           # kernel del repo derivado de sus imports; span y trazas de un cambio
   adapters/                 # ejemplos tecnológicos opcionales
 tests/                      # pruebas sintéticas y adversariales
 crear_skill_refactor_v2.5.py # empaquetador reproducible

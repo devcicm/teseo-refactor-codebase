@@ -311,11 +311,13 @@ master para hacer verde el cambio.
 
 **Varios agentes en worktrees paralelos:** el runner serializa un ledger
 compartido y excluye a los coordinadores que apuntan al mismo worktree, pero no
-ve el solape entre worktrees ni integra nada. El orden de integración no se
-adivina: `scripts/integration_order.py` lo deriva de las restricciones
-declaradas, del núcleo (`--core-paths`) y del acoplamiento detectado, y simula
-los conflictos. Cada lote pasa por la compuerta compilar → aserciones →
-reanclar. Ver `references/concurrencia-y-orden.md`.
+ve el solape entre worktrees ni integra nada. El kernel no se declara:
+`scripts/impact_graph.py` lo deriva de los imports del baseline (módulos a los
+que llega todo punto de entrada), y da por rama su criticidad, su span y sus
+trazas. `scripts/integration_order.py` ordena con eso, las restricciones
+declaradas y el acoplamiento detectado, y simula los conflictos. Cada lote pasa
+por la compuerta compilar → aserciones → reanclar. Ver
+`references/concurrencia-y-orden.md`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

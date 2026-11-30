@@ -39,38 +39,62 @@ el runner publicado con repositorios desechables.
   siguen siendo válidos sobre el baseline viejo.
 - **Coordinación entre máquinas.** Los dos locks son locales.
 - **Que compile.** El runner no compila ni ejecuta aserciones; eso es la
-  compuerta de §5.
+  compuerta de §6.
 
-## 4. De dónde sale el orden
+## 4. El kernel sale del código, no de unas carpetas
 
-No se adivina: se deriva de tres fuentes, que combina
-`scripts/integration_order.py`.
+Nadie tiene que decir dónde está el núcleo. `scripts/impact_graph.py` lo deriva
+de los imports del propio repositorio:
 
-1. **Restricciones declaradas** (`--before A,B`). Vienen del plan: las reglas
+- **Puntos de entrada**: módulos del programa donde empieza el uso (scripts
+  con `__main__`, `manage.py`, `wsgi.py`; en JS/TS, los módulos que nadie
+  importa). Los tests no cuentan: ejercitan el código, no son sus usuarios.
+- **Kernel**: módulos a los que llega (casi) todo punto de entrada. Romperlos
+  deja el programa inutilizado. El umbral (0,9) admite algún punto de entrada
+  que no pase por ahí.
+- **Criticidad de un cambio**, por lo que lo alcanza y no por lo que hace:
+  `KERNEL` (llegan todos los puntos de entrada), `SHARED` (la mitad o más),
+  `LOCAL`, `ISOLATED`, o `BREAKS_IMPORT` si un import del proyecto que resolvía
+  en el baseline deja de resolver en la punta de la rama.
+- **Span**: cuántos puntos de entrada alcanzan el cambio, cuántos módulos
+  dependen de él y a qué profundidad.
+- **Trazas**: una cadena de imports por punto de entrada, desde éste hasta el
+  archivo cambiado.
+- **`unusable`**: un import roto está en el camino de todos los puntos de
+  entrada. Ese cambio dejaría el programa sin poder arrancar.
+
+## 5. De dónde sale el orden
+
+No se adivina. `scripts/integration_order.py` combina tres fuentes:
+
+1. **El kernel** (§4), derivado de los imports del baseline. Un cambio que lo
+   toca va primero y se verifica solo: es la referencia sobre la que se
+   revalidarán los demás. Validarlo al final sería un big-bang. Una rama con
+   `unusable` se marca: la compuerta la va a rechazar, y hay que arreglarla
+   antes de integrar nada.
+2. **Restricciones declaradas** (`--before A,B`). Vienen del plan: las reglas
    de orden de `criterios.md` y los segmentos con dependencia.
-2. **El núcleo** (`--core-paths`). Lo que el AS-IS identifica como módulos de
-   alto fan-in: el kernel y los cores del sistema. Un cambio que lo toca va
-   primero y se verifica solo, porque es la referencia sobre la que se
-   revalidarán todos los demás. Validarlo al final sería un big-bang.
 3. **Acoplamiento detectado.** Archivos que dos ramas cambian a la vez
-   (`overlap`) e identificadores que una rama empieza a usar y otra quita
-   (`usesRemoved`). Este último es un candidato: sólo el compilador lo confirma.
+   (`overlap`) e identificadores que una rama empieza a usar y otra quita.
+   Este último es un candidato: sólo el compilador lo confirma.
 
-Orden resultante: restricciones declaradas → núcleo → menos acopladas →
-nombre. Lotes: sólo comparten lote las ramas independientes de todas; las que
-tocan el núcleo, las acopladas y las que tienen una restricción van solas, para
-que un rojo se atribuya sin buscar.
+Orden resultante: una restricción declarada obliga a esperar; entre las que ya
+pueden entrar, el kernel primero, luego las menos acopladas, luego por nombre.
+Lotes: sólo comparten lote las ramas independientes de todas; las que tocan el
+kernel, las que rompen un import, las acopladas y las que tienen una restricción
+van solas, para que un rojo se atribuya sin buscar.
 
 La simulación con `git merge-tree` dice de antemano en qué lote habrá conflicto
 y sobre qué archivo. Escribe en un directorio de objetos desechable: el
 repositorio no se toca.
 
-## 5. La compuerta: compilar, afirmar, reanclar
+## 6. La compuerta: compilar, afirmar, reanclar
 
 Por cada lote, en el orden propuesto:
 
 1. Rebasar las ramas del lote sobre el último commit verificado.
-2. **Compilar.** Un `usesRemoved` que el merge no ve aparece aquí.
+2. **Compilar.** Un identificador que una rama quita y otra usa, y el merge no
+   ve, aparece aquí.
 3. **Aserciones:** contrato de invariantes (`verify_invariants.py`), contratos
    de error y flujos dorados. Ver `aserciones.md`.
 4. Smoke test de los flujos críticos.
@@ -82,23 +106,52 @@ Por cada lote, en el orden propuesto:
 No se integra nada sin compilar. Cada lote es un eslabón de la cadena
 P₀ → P₁ → … de `fundamentos.md` §2.
 
-## 6. Uso
+## 7. Uso
 
 ```bash
 python scripts/integration_order.py --repo <worktree> --baseline <OID> \
   --branches feat/agent0,feat/agent1,feat/agent2 \
-  --core-paths nucleo.txt --before feat/agent2,feat/agent0
+  --before feat/agent2,feat/agent0
 ```
 
-`nucleo.txt` lleva un glob por línea (`kernel/**`, `cores/**`). La salida es
-una **propuesta** con sus razones: `order`, `batches`, `reasons`, `simulation`
-y `gate`. El coordinador la aprueba y ejecuta la integración.
+La salida es una **propuesta**: `kernel` (el derivado del baseline, con sus
+puntos de entrada), `impact` (por rama: criticidad, span, trazas, imports
+rotos), `order`, `batches`, `reasons`, `simulation` y `gate`. El coordinador la
+aprueba y ejecuta la integración.
 
-## 7. Límites
+Complementos opcionales:
+
+- `--core-paths archivo`: globs (uno por línea) que se **suman** al kernel
+  derivado, para lo que un import estático no alcanza a ver.
+- `--graph archivo.json`: un analizador externo (Code Graph, un parser de otro
+  lenguaje) aporta el grafo, `{"edges": [[importer, imported], ...],
+  "entrypoints": [...]}`. Sustituye el escaneo del baseline; sin el árbol de
+  cada rama no se evalúan imports rotos.
+- `--kernel-threshold`: cuota de puntos de entrada que deben llegar a un
+  módulo para que sea kernel (0,9 por defecto).
+
+Para mirar sólo el kernel, o un cambio concreto sin toda la integración:
+
+```bash
+python scripts/impact_graph.py --repo <directorio> --change src/kernel/engine.py
+python scripts/impact_graph.py --graph grafo.json --change src/core/api.js
+```
+
+## 8. Límites
 
 - Es un plan, no una cola: no rebasa, no fusiona ni compila.
-- Núcleo es sólo lo declarado. Code Graph puede aportarlo como observación.
-- `usesRemoved` es una heurística textual: da candidatos, no conflictos confirmados.
+- El kernel es una estimación mínima: un import dinámico o un alias que el
+  escaneo no ve esconde una dependencia.
+- Sólo se leen Python y JS/TS. Para otros lenguajes, `--graph`.
+- Dos archivos con el mismo nombre de módulo no se resuelven: se cuentan como
+  import sin resolver, no se elige uno.
+- Lo marcado `export-ignore` en `.gitattributes` no entra en el grafo.
+- Un módulo es crítico por lo que lo alcanza, no por lo que el cambio le hace.
+  Sólo la compuerta dice si rompe.
+- Un import nuevo que no resuelve se lista aparte (`new_unresolved_imports`):
+  puede ser un import opcional guardado con `try/except ImportError`.
+- `usesRemoved` es una heurística textual: da candidatos, no conflictos
+  confirmados.
 - Que una rama fusione limpio no dice que compile.
 - La simulación necesita git ≥ 2.40 (`merge-tree --merge-base`); con menos,
-  `simulation` sale `NOT_TESTED` y el orden se apoya sólo en §4.
+  `simulation` sale `NOT_TESTED` y el orden se apoya sólo en §5.

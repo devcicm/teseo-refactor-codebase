@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Teseo v2.5: propose an integration order for branches refactored in parallel.
 
+The kernel is not declared: it is what (almost) every entry module of the
+baseline imports, derived by impact_graph.py from the code itself. For each
+branch the proposal says how critical its change is (what reaches it), its span
+and trace, and whether it leaves a project import unresolved.
+
 Read-only. Nothing is merged into the repository: conflicts are simulated with
-'git merge-tree' against a throwaway object directory. The output is a proposal
-with its reasons, for the coordinator to approve. After every batch it must
-compile, run the assertions and re-pin the remaining worktrees to the new
-verified commit.
+'git merge-tree' against a throwaway object directory, and sources are read
+with 'git archive'. The output is a proposal with its reasons, for the
+coordinator to approve. After every batch it must compile, run the assertions
+and re-pin the remaining worktrees to the new verified commit.
 """
 from __future__ import annotations
 import argparse
@@ -20,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import (GIT_TIMEOUT, PATCH_SAFETY, TRUSTED_GIT, Blocked, git, git_command,
                        git_environment)
 from path_policy import authorized, components, Denied
+from impact_graph import (KERNEL_THRESHOLD, LIMITATIONS, MAX_TRACES, Graph as ImportGraph,
+                          from_git as sources_of, unresolved_internals)
 
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]{2,}')
 MERGE_TREE_WRITE_TREE = (2, 40)   # git merge-tree --write-tree --merge-base appeared here
@@ -144,13 +151,64 @@ def propose_batches(order, core, related):
     return batches
 
 
-def plan(repo, baseline, branches, core_patterns=(), before=()):
+def criticality(impact, broken):
+    """What a change can do to the program, from what reaches it."""
+    if broken:
+        return 'BREAKS_IMPORT'
+    return impact['grade']   # KERNEL, SHARED, LOCAL, ISOLATED or UNKNOWN
+
+
+def kernel_report(graph, threshold, source):
+    derived = bool(graph.files)
+    return {'status': 'DERIVED' if derived else 'UNVERIFIED',
+            'reason': None if derived else 'no Python or JS/TS module found: nothing is inferred',
+            'source': source, 'threshold': threshold, 'modules': len(graph.files),
+            'entrypoints': [{'file': f, 'reaches': len(graph.parents[f])} for f in graph.entries],
+            'unimported': graph.unimported,
+            'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
+                       for f, ratio in graph.kernel(threshold).items()],
+            'limitations': LIMITATIONS}
+
+
+def branch_impact(graph, kernel_files, changed, threshold, tip=None):
+    """What a branch does to the program.
+
+    Span: which entry modules reach the change, how many modules depend on it and
+    how deep. Trace: one import chain per entry module. kernel_files lists the
+    changed files that are kernel (derived from the imports, or declared). With
+    the branch's own graph (tip) it also says which project imports stopped
+    resolving and which entry modules would stop loading because of it.
+    """
+    impact = graph.impact(sorted(changed), threshold)
+    report = {'criticality': impact['grade'],
+              'kernel_files': sorted(set(kernel_files)),
+              'span': impact['span'], 'trace': impact['trace'], 'trace_truncated': impact['trace_truncated'],
+              'per_file': impact['per_file'],
+              'broken_imports': None, 'new_unresolved_imports': None, 'stops_loading': None, 'unusable': None}
+    if tip is not None:
+        broken, new = unresolved_internals(graph, tip)
+        down = set()
+        for item in broken:
+            down.update(tip.risks({item['importer']}))
+        report['broken_imports'] = [{**item, 'takes_down': tip.risks({item['importer']})} for item in broken]
+        report['new_unresolved_imports'] = new[:MAX_TRACES]
+        report['stops_loading'] = sorted(down)
+        # Unusable: an import that no longer resolves sits on the path of every entry module.
+        report['unusable'] = bool(broken) and bool(tip.entries) and len(down) == len(tip.entries)
+        report['criticality'] = criticality(impact, broken)
+    return report
+
+
+def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, threshold=KERNEL_THRESHOLD):
+    branches = list(branches)
     repo = Path(repo).resolve()
     if not branches or len(set(branches)) != len(branches):
         raise Blocked('BRANCHES_MISSING_OR_REPEATED')
     core_patterns = list(core_patterns)
     for pattern in core_patterns:
         components(pattern)  # syntax only: the glob has to be a canonical path pattern
+    if not 0 < threshold <= 1:
+        raise Blocked('INVALID_KERNEL_THRESHOLD')
     declared = []
     for first, second in before:
         if first not in branches or second not in branches:
@@ -159,7 +217,13 @@ def plan(repo, baseline, branches, core_patterns=(), before=()):
 
     changes = {b: changed_files(repo, baseline, b) for b in branches}
     deltas = {b: token_delta(repo, baseline, b) for b in branches}
-    core = {b: sorted(p for p in changes[b] if is_core(p, core_patterns)) for b in branches}
+    # The kernel is what (almost) every entry module of the baseline imports: it
+    # comes from the code, not from directories someone has to name.
+    base = graph if graph is not None else ImportGraph(sources_of(repo, baseline))
+    kernel = base.kernel(threshold)
+    derived_kernel = {b: sorted(p for p in changes[b] if p in kernel) for b in branches}
+    declared_matched = {b: sorted(p for p in changes[b] if is_core(p, core_patterns)) for b in branches}
+    core = {b: derived_kernel[b] + declared_matched[b] for b in branches}
     relations = []
     related = {b: set() for b in branches}   # never share a batch
     coupled = {b: set() for b in branches}   # detected coupling only, used to rank
@@ -185,13 +249,33 @@ def plan(repo, baseline, branches, core_patterns=(), before=()):
         related[a].add(b)
         related[b].add(a)
 
-    order = propose_order(branches, core, coupled, declared)
-    batches = propose_batches(order, core, related)
+    # Span, trace and broken imports per branch. A branch's own graph is read
+    # from its tip, unless the graph came from an external analyzer.
+    impact = {b: branch_impact(base, core[b], changes[b], threshold,
+                               None if graph is not None else ImportGraph(sources_of(repo, b)))
+              for b in branches}
+    critical = {b: bool(core[b]) or impact[b]['criticality'] in ('KERNEL', 'BREAKS_IMPORT')
+                for b in branches}
+    order = propose_order(branches, critical, coupled, declared)
+    batches = propose_batches(order, critical, related)
     reasons = {}
     for branch in branches:
         notes = []
-        if core[branch]:
-            notes.append(f'core first: {len(core[branch])} file(s) under the declared core')
+        found = impact[branch]
+        derived = derived_kernel[branch]
+        declared_files = declared_matched[branch]  # not `declared`: that is the order-constraint list
+        reached = f"{found['span']['entrypoints']} of {found['span']['of']} entry modules"
+        if derived:
+            notes.append(f"KERNEL: {', '.join(derived)} reached by {reached}")
+        if declared_files:
+            notes.append('declared core: ' + ', '.join(declared_files))
+        if found['criticality'] == 'BREAKS_IMPORT':
+            notes.append(f"leaves {len(found['broken_imports'])} project import(s) unresolved; "
+                         f"stops loading: {', '.join(found['stops_loading']) or 'nothing reachable'}")
+            if found['unusable']:
+                notes.append('every entry module stops loading: the program would be unusable')
+        elif not derived and found['criticality'] in ('KERNEL', 'SHARED'):
+            notes.append(f"reached by {reached} ({found['criticality']})")
         for a, b in declared:
             if b == branch:
                 notes.append(f'declared after {a}')
@@ -229,13 +313,17 @@ def plan(repo, baseline, branches, core_patterns=(), before=()):
         finally:
             merger.close()
     return {'status': 'PROPOSAL', 'baseline': baseline, 'branches': list(branches),
+            'kernel': kernel_report(base, threshold,
+                                    'external graph' if graph is not None else 'imports of the baseline'),
             'changes': changes, 'core': core, 'core_patterns': core_patterns,
-            'relations': relations, 'order': order, 'batches': batches, 'reasons': reasons,
+            'impact': impact, 'relations': relations, 'order': order, 'batches': batches, 'reasons': reasons,
             'simulation': simulation, 'gate': GATE,
             'limitations': ['Advisory only: the coordinator approves the order and performs the integration',
-                            'Core means the paths declared with --core-paths; nothing else is inferred',
+                            'The kernel is derived from static imports: a dynamic import or an alias the scan cannot see hides a dependency',
+                            'Only Python and JS/TS are read; for other languages supply --graph from an analyzer',
+                            'A module is critical by what reaches it, not by what the change does to it: the gate after every batch is not optional',
                             'Identifier overlap is a textual heuristic: it yields candidates, not confirmed conflicts',
-                            'A branch that merges cleanly can still break the build: the gate after every batch is not optional']}
+                            'Files marked export-ignore in .gitattributes are not in the graph: git archive leaves them out']}
 
 
 def main():
@@ -243,8 +331,12 @@ def main():
     ap.add_argument('--repo', required=True)
     ap.add_argument('--baseline', required=True, help='commit every branch started from')
     ap.add_argument('--branches', required=True, help='comma-separated branch names')
-    ap.add_argument('--core-paths', help='file with one glob per line: the kernel/cores of the system')
+    ap.add_argument('--core-paths', help='file with one glob per line: added to the kernel derived from the code')
     ap.add_argument('--before', action='append', default=[], help='A,B: A must integrate before B')
+    ap.add_argument('--graph', help='JSON with "edges": [[importer, imported], ...] and optional "entrypoints"; '
+                                    'replaces the import scan of the baseline')
+    ap.add_argument('--kernel-threshold', type=float, default=KERNEL_THRESHOLD,
+                    help='share of entry modules that must reach a module for it to be kernel (default 0.9)')
     a = ap.parse_args()
     try:
         patterns = []
@@ -252,7 +344,12 @@ def main():
             patterns = [line.strip() for line in Path(a.core_paths).read_text(encoding='utf-8').splitlines()
                         if line.strip() and not line.startswith('#')]
         before = [tuple(item.split(',', 1)) for item in a.before if item]
-        result = plan(a.repo, a.baseline, [b for b in a.branches.split(',') if b], patterns, before)
+        graph = None
+        if a.graph:
+            document = json.loads(Path(a.graph).read_text(encoding='utf-8'))
+            graph = ImportGraph.from_edges(document['edges'], document.get('entrypoints'))
+        result = plan(a.repo, a.baseline, [b for b in a.branches.split(',') if b], patterns, before,
+                      graph, a.kernel_threshold)
     except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}))
         return 2

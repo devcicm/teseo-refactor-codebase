@@ -92,9 +92,19 @@
       ]
     },
     {
+      "id": "KERNEL_FROM_CODE",
+      "status": "TESTED_SCOPE",
+      "claim": "Deriva del codigo, sin declarar carpetas, que modulos son el kernel (a los que llega casi todo punto de entrada) y da por cambio su criticidad, su span y sus trazas. Marca unusable cuando un import roto deja sin cargar a todos los puntos de entrada. Solo Python y JS/TS; para otros lenguajes hace falta --graph. Estimacion minima: un import dinamico o un alias ocultan una dependencia",
+      "evidence": [
+        "scripts/impact_graph.py",
+        "references/concurrencia-y-orden.md",
+        "tests/test_v25_impact.py"
+      ]
+    },
+    {
       "id": "INTEGRATION_ORDER",
       "status": "TESTED_SCOPE",
-      "claim": "Propone orden y lotes de integracion para ramas en paralelo a partir de restricciones declaradas, del nucleo declarado y del acoplamiento detectado, y simula conflictos con merge-tree sin escribir en el repo. No rebasa, no fusiona ni compila",
+      "claim": "Propone orden y lotes de integracion para ramas en paralelo a partir del kernel derivado del baseline, de restricciones declaradas y del acoplamiento detectado, y simula conflictos con merge-tree sin escribir en el repo. No rebasa, no fusiona ni compila",
       "evidence": [
         "scripts/integration_order.py",
         "references/concurrencia-y-orden.md",
