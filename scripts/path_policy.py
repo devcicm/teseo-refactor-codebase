@@ -32,6 +32,10 @@ def components(path: str) -> tuple[str, ...]:
     segments = path.split('/')
     if any(seg in ('', '.') for seg in segments):
         raise Denied('NON_CANONICAL_PATH')
+    if ':' in path:
+        # a Windows drive letter smuggled as 'C:/x': on Windows the join in the
+        # callers would discard the root and check an absolute path instead
+        raise Denied('INVALID_PATH')
     for seg in segments:
         # '.git' is matched case-insensitively: on case-insensitive
         # filesystems '.GIT' is the repository directory.
@@ -83,23 +87,27 @@ def _open_directory(root: Path, parts: tuple[str, ...]) -> int:
         raise
 
 def _read_leaf_fd(fd: int, name: str, max_bytes: int) -> bytes:
-    f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
     try:
-        st = os.fstat(f)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            raise Denied('NOT_SMALL_REGULAR_FILE')
-        data = bytearray()
-        while True:
-            chunk = os.read(f, min(65536, max_bytes + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-            if len(data) > max_bytes:
-                raise Denied('OVERSIZED_FILE')
-        return bytes(data)
-    finally:
-        os.close(f)
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
+        try:
+            st = os.fstat(f)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                raise Denied('NOT_SMALL_REGULAR_FILE')
+            data = bytearray()
+            while True:
+                chunk = os.read(f, min(65536, max_bytes + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > max_bytes:
+                    raise Denied('OVERSIZED_FILE')
+            return bytes(data)
+        finally:
+            os.close(f)
 
+
+    except OSError as exc:
+        raise Denied(f'UNREADABLE: {exc}') from exc  # contract: callers trap Denied
 def _read_leaf_path(root: Path, parts: tuple[str, ...], max_bytes: int) -> bytes:
     """PATH_CHECKS fallback for read-only discovery; weaker than the dirfd form."""
     if root.is_symlink():
@@ -108,16 +116,22 @@ def _read_leaf_path(root: Path, parts: tuple[str, ...], max_bytes: int) -> bytes
     current = root
     for name in parts:
         current = current / name
-        st = os.lstat(current)
+        try:
+            st = os.lstat(current)
+        except OSError as exc:
+            raise Denied(f'UNREADABLE: {exc}') from exc  # contract: callers trap Denied
         if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
             raise Denied('SYMLINK_COMPONENT')
     if not current.resolve().is_relative_to(root_real):
         raise Denied('OUTSIDE_ROOT')
-    with open(current, 'rb') as handle:
-        st = os.fstat(handle.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            raise Denied('NOT_SMALL_REGULAR_FILE')
-        data = handle.read(max_bytes + 1)
+    try:
+        with open(current, 'rb') as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                raise Denied('NOT_SMALL_REGULAR_FILE')
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        raise Denied(f'UNREADABLE: {exc}') from exc
     if len(data) > max_bytes:
         raise Denied('OVERSIZED_FILE')
     return data

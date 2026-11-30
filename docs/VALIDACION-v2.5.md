@@ -14,15 +14,17 @@ ser MIT (`LICENSE`, incluida en el paquete).
 
 ## Pruebas ejecutadas
 
-Entornos de la revisión del 2026-11-28:
+Entornos de la revisión del 2026-11-29 (ronda adversarial de enjambre, 172 tests):
 
 | Entorno | Python | git | Resultado |
 |---|---|---|---|
-| CI GitHub, PR #1, commit `b56de23` (antes de esta revisión) | 3.12.15 | ubuntu-latest | 36/36 PASS |
-| CI GitHub, commit `4530418` (74 tests) | 3.12.16 / 3.12.10 | 2.56.1 | ubuntu-26.04 74/74 · macos-26-arm64 74/74 · windows-2025 74: 27 PASS + 47 omitidos con motivo |
-| Contenedor `python:3.12-slim-trixie` | 3.12 | 2.47.3 | 145: 143 PASS + 2 omitidos, incluidos la simulación real de conflictos, el kernel derivado con `git archive` y la compuerta ejecutable |
-| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | **145/145 PASS** (1 omitido: la simulación necesita git ≥ 2.40) |
-| Windows nativo | 3.9 / 3.12 / 3.14 | sin `/usr/bin/git` | 145: 69 PASS + 76 omitidos con motivo |
+| Contenedor `python:3.12-slim-trixie` | 3.12 | 2.47.3 | 172: 170 PASS + 2 omitidos con motivo |
+| WSL Ubuntu 22.04 (POSIX) | 3.10.12 | 2.34.1 | 172: 171 PASS + 1 omitido con motivo (la simulación necesita git ≥ 2.40) |
+| Windows nativo | 3.14 | sin `/usr/bin/git` | 172: 96 PASS + 76 omitidos con motivo |
+
+Historial de la ronda anterior (2026-11-28, 145 tests): CI GitHub `4530418` 74/74
+en ubuntu/macos y 74: 27 PASS + 47 omitidos en windows; contenedor 143 PASS +
+2 omitidos; WSL 144 PASS + 1 omitido; Windows nativo 69 PASS + 76 omitidos.
 
 Antes de esta revisión la misma suite en Windows daba 16 errores. El commit que
 lleva este informe añade los últimos 6 tests (145 en total); su resultado de CI
@@ -50,6 +52,26 @@ el runner usa el protocolo `teseo-v2.5`, admitido ahora explícitamente por
 mantiene con cuenta 77 + SHA-256 y existe `CAPABILITIES.json` para separar
 promesas, implementación y cobertura de pruebas. Para pruebas actualizadas,
 consultar `scripts/version_audit.py --self-check` y suite actual de tests.
+
+## Auditoría adversaria (2026-11-29): ronda de enjambre
+
+Cinco agentes adversarios independientes atacaron superficies distintas
+(telemetría/evidencia, kernel/rutas, traza/estado, planificador, docs contra
+comportamiento): 65 hallazgos documentados, cada uno con sonda ejecutada.
+Arreglados 46 (verificados re-ejecutando la sonda del atacante); 2 rechazados
+por contradecir contratos establecidos de la suite (replay de incidentes y
+veredicto sobre span no trazado); el resto son precisiones documentales
+corregidas o límites ya declarados. Adiciones notables del código: derivación
+de raíces memoizada O(N) en telemetría (una cadena de 100k spans ya no cuesta
+~18 min), normalización de separadores Windows en las rutas runtime, JSON
+estricto (claves duplicadas y literales NaN/Infinity rechazados), ciclos de
+importación tratados como unidad de entrada en el kernel, paquetes namespace
+PEP 420 resueltos, `RUN_START` exigido en primera posición de la traza,
+`BASELINE_DIVERGED` para ramas rebasadas en la simulación (verificado con git
+real), renombres de git que registran ambos paths, `_timestamp` estricto
+reproducible entre intérpretes, y `RecursionError` capturado en todos los CLI.
+Los 27 tests nuevos del módulo `test_v25_swarm` fijan cada arreglo por su
+hallazgo (informe:índice).
 
 ## Auditoría adversaria (2026-11-28)
 

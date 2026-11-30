@@ -147,7 +147,7 @@ retirado exige referencia a su sucesor — deprecar antes que borrar).
 
 - Toda pieza puede planificarse sin estante; **toda pieza que existe debe estar
   en uno** (`APPLIED`, `VERIFIED`, `RECOVERED`, `INTEGRATED`, `RED`,
-  `CONSUMED`, `MERGED`, `RETIRED`, `FINAL`, `HELD`, `ACTIVE` exigen
+  `CONSUMED`, `MERGED`, `RETIRED`, `FINAL`, `HELD`, `ACTIVE`, `CONFIRMED` exigen
   `location`).
 - Toda pieza en estante es ubicable: `pieceId` → commit, línea del ledger,
   nombre del respaldo, ruta o ancla de documento. La ubicación mal formada es

@@ -35,6 +35,11 @@ import tarfile
 import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import GIT_TIMEOUT, TRUSTED_GIT, Blocked, git_command, git_environment
+
+
+class ContractError(ValueError):
+    pass
+
 from path_policy import read_confined, Denied
 
 SKIP_DIRS = {'.git', '.hg', '.svn', 'node_modules', 'vendor', 'dist', 'build', 'target',
@@ -106,6 +111,34 @@ def dotted(rel, files):
     return '.'.join(parts) if parts else None
 
 
+def has_main_guard(rel, tree, cache):
+    """True when the module really has `if __name__ == '__main__':` at the top
+    level, decided by ast: a docstring or comment containing the guard once
+    turned a library module into a phantom entrypoint and diluted the kernel."""
+    if rel in cache:
+        return cache[rel]
+    try:
+        parsed = ast.parse(tree[rel])
+    except (SyntaxError, ValueError):
+        value = PY_MAIN.search(tree[rel]) is not None
+    else:
+        value = any(isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                    and isinstance(node.test.left, ast.Name) and node.test.left.id == '__name__'
+                    for node in parsed.body)
+    cache[rel] = value
+    return value
+
+
+def full_dotted(rel):
+    """Root-relative dotted name, namespace packages included: PEP 420 lets
+    'ns_a/mod.py' resolve as 'ns_a.mod' with no __init__.py anywhere."""
+    path = rel[:-3] if rel.endswith('.py') else rel
+    name = path.replace('/', '.')
+    if name.endswith('.__init__'):
+        name = name[:-9]
+    return name or None
+
+
 def module_file(folder, parts, files):
     """The file a module name denotes: name.py, name/__init__.py, or the package's own __init__."""
     base = '/'.join(([folder] if folder else []) + parts)
@@ -143,13 +176,19 @@ def python_imports(rel, text, files, index, tops):
     __init__.py of every package above it, so those are dependencies too.
     """
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(text.lstrip('﻿'))
     except (SyntaxError, ValueError):
         return regex_python_imports(rel, text, files, index, tops)
     guarded_nodes = set()
     for node in ast.walk(tree):
         if isinstance(node, PY_TRY) and any(catches_import_error(h) for h in node.handlers):
             guarded_nodes.update(id(n) for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom)))
+        if isinstance(node, ast.If):
+            test = node.test
+            testing = (isinstance(test, ast.Name) and test.id == 'TYPE_CHECKING') or \
+                (isinstance(test, ast.Attribute) and test.attr == 'TYPE_CHECKING')
+            if testing:  # imports under if TYPE_CHECKING never run: optional by construction
+                guarded_nodes.update(id(n) for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom)))
     out = []
     folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
     for node in ast.walk(tree):
@@ -219,6 +258,7 @@ def catches_import_error(handler):
 
 
 def regex_python_imports(rel, text, files, index, tops):
+    text = text.lstrip('﻿')
     """Fallback for a file Python cannot parse; guarded imports are not recognised here."""
     out = []
     folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
@@ -277,10 +317,20 @@ def path_aliases(tree):
         except ValueError:
             continue
         base = (options.get('baseUrl') or '').strip('/')
+        if base.startswith('/') or (len(base) > 1 and base[1] == ':'):
+            continue  # an absolute baseUrl never resolves inside the scanned tree
         for prefix, targets in (options.get('paths') or {}).items():
             if prefix.endswith('*') and targets and isinstance(targets[0], str):
                 target = targets[0][:-1] if targets[0].endswith('*') else targets[0]
-                aliases.append((prefix[:-1], posixpath.normpath(posixpath.join(base, target))))
+                base_path = posixpath.normpath(posixpath.join(base, target))
+                if base_path.startswith('/') or (len(base_path) > 1 and base_path[1] == ':'):
+                    continue
+                stripped = prefix[:-1]
+                if not stripped:
+                    # a catch-all '*' maps every bare import to one folder: that is
+                    # the project's whole dependency surface, not a path alias
+                    continue
+                aliases.append((stripped, base_path))
     return sorted(aliases, key=lambda alias: -len(alias[0]))  # the longest prefix wins
 
 
@@ -322,7 +372,7 @@ def python_exports(text):
     """Top-level bindings of a Python module: the names `from X import y` can get.
     __all__ overrides when it is a list of strings."""
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(text.lstrip('﻿'))
     except (SyntaxError, ValueError):
         names = set()
         for group in re.findall(r'^(?:async\s+)?def\s+(\w+)|^class\s+(\w+)|^(\w+)\s*=[^=]', text, re.M):
@@ -347,7 +397,7 @@ def python_exports(text):
                 names.add(alias.asname or alias.name.split('.')[0])
         elif isinstance(node, ast.ImportFrom):
             names.update(a.asname or a.name for a in node.names if a.name != '*')
-    return set(dunder) if dunder is not None else names
+    return names | set(dunder) if dunder is not None else names
 
 
 def js_exports(text):
@@ -370,7 +420,7 @@ def python_needed(rel, text, files, index):
     A submodule load needs no symbol, so `from pkg import mod` records nothing."""
     needed = {}
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(text.lstrip('﻿'))
     except (SyntaxError, ValueError):
         return needed
     folder = rel.rsplit('/', 1)[0] if '/' in rel else ''
@@ -443,7 +493,7 @@ def load_tree(root, limit=MAX_MODULES):
                 continue
             rel = (Path(base) / name).relative_to(root).as_posix()
             try:
-                tree[rel] = read_confined(root, rel, MAX_SOURCE).decode('utf-8', errors='replace')
+                tree[rel] = read_confined(root, rel, MAX_SOURCE).decode('utf-8-sig', errors='replace')
             except (OSError, Denied, ValueError):
                 continue
             if len(tree) >= limit:
@@ -543,8 +593,8 @@ class Graph:
         self.index = {}
         for rel in sorted(self.files):
             if rel.endswith('.py'):
-                name = dotted(rel, self.files)
-                if name:
+                names = {n for n in (dotted(rel, self.files), full_dotted(rel)) if n}
+                for name in names:
                     self.index.setdefault(name, []).append(rel)
         self.tops = {name.split('.')[0] for name in self.index}
         self.aliases = path_aliases(tree)
@@ -582,7 +632,10 @@ class Graph:
             if source not in graph.program or kind in NOT_A_LOAD:
                 continue
             spec = (edge.get('specs') or [kind])[0]
+            if not isinstance(spec, str):
+                spec = kind if isinstance(kind, str) else 'unknown'
             line = (edge.get('lines') or [0])[0]
+            line = line if isinstance(line, int) and not isinstance(line, bool) else 0
             if edge.get('external') or target not in files:
                 # code-graph files a project import that resolves to nothing under
                 # "external" too, so it stays flaggable.
@@ -598,6 +651,7 @@ class Graph:
         graph.exported = {i: set(n.get('exports') or []) for i, n in nodes.items()
                           if i in files and n.get('exports')}
         graph.has_symbols = bool(graph.exported)
+        graph._cache = {}
         graph._finish(tree)
         return graph
 
@@ -611,8 +665,12 @@ class Graph:
         graph.program = set(graph.files)
         graph.edges = {f: set() for f in graph.files}
         graph.exported, graph.imported_names, graph.has_symbols = {}, {}, False
-        for importer, imported in edges:
-            graph.edges[importer].add(imported)
+        graph._cache = {}
+        for edge in edges:
+            if (not isinstance(edge, (list, tuple)) or len(edge) != 2
+                    or any(not isinstance(x, str) for x in edge)):
+                raise ContractError('BAD_EDGE: ' + repr(edge))
+            graph.edges[edge[0]].add(edge[1])
         graph.entrypoints_given = sorted(set(entrypoints) & graph.files) if entrypoints else None
         graph._finish(None)
         return graph
@@ -643,21 +701,30 @@ class Graph:
         self.has_symbols = bool(self.exported)
 
     def _finish(self, tree):
+        self._cache = {}
         self._link()
         tops = sorted(f for f in self.program if not self.importers.get(f))
         if getattr(self, 'entrypoints_given', None) is not None:
             scripts, self.unimported = self.entrypoints_given, []
-        else:
-            scripts = [f for f in tops if f.endswith('.py') and PurePosixPath(f).name in PY_SCRIPTS
-                       or f.endswith('.py') and tree is not None and f in tree and PY_MAIN.search(tree[f])]
+        elif tree is not None:
+            cache = getattr(self, '_cache', None) or {}
+            scripts = [f for f in tops if f.endswith('.py') and (PurePosixPath(f).name in PY_SCRIPTS
+                       or has_main_guard(f, tree, cache))]
             # A Python module with no main guard that nothing imports is public API or dead
             # code: it is no user of anything, so it does not dilute the ratios.
             self.unimported = [f for f in tops if f not in scripts]
-        self._reach(scripts or tops)
+        else:
+            scripts, self.unimported = [], []
+        entries = scripts or tops
+        if not entries and self.program:
+            # A pure import cycle (every module imported, nothing imports it from
+            # outside) has no entry module: the cycle as a whole is what loads, so
+            # it is treated as one entry unit instead of crashing on empty ratios.
+            entries = sorted(self.program)
+        self._reach(entries)
         self._resolution()
 
     def _reach(self, entries):
-        """For every entry module: what it reaches, and one shortest chain to each module."""
         self.entries = entries
         self.reached_by = {f: set() for f in self.files}
         self.parents = {}
@@ -782,12 +849,16 @@ def unresolved_internals(before, after):
     broken, new = [], []
     for importer in sorted(after.raw):
         for kind, spec, target, flag, line, guarded in after.raw[importer]:
-            if target is not None or not flag or spec == NON_LITERAL:
+            if spec == NON_LITERAL:
                 continue
             key = (importer, spec)
-            if old.get(key) is not None:
-                broken.append({'importer': importer, 'spec': spec, 'resolved_to': old[key], 'line': line})
-            elif key not in old and (kind == 'relative' or spec.split('.')[0].split('/')[0] in before.tops):
+            # The baseline decides: if this import resolved there and resolves to
+            # nothing at the tip, a module no longer loads — even when the tip's
+            # own scan files it under 'external' (a deletion drops the flag).
+            was = old.get(key)
+            if was is not None and target is None:
+                broken.append({'importer': importer, 'spec': spec, 'resolved_to': was, 'line': line})
+            elif was is None and target is None and flag:
                 new.append({'importer': importer, 'spec': spec, 'line': line})
     return broken, new
 

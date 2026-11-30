@@ -144,7 +144,8 @@ def main():
     a = ap.parse_args()
     try:
         result = run(a.contract, plan_only=a.operation == 'plan')
-    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
+            RecursionError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}), file=sys.stderr)
         return 2
     print(json.dumps(result))

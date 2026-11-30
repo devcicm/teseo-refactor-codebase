@@ -313,7 +313,7 @@ master para hacer verde el cambio.
 compartido y excluye a los coordinadores que apuntan al mismo worktree, pero no
 ve el solape entre worktrees ni integra nada. El kernel no se declara:
 `scripts/impact_graph.py` lo deriva de los imports del baseline (módulos a los
-que llega todo punto de entrada), y da por rama su criticidad, su span y sus
+a los que llega (casi) todo punto de entrada, umbral 0,9), y da por rama su criticidad, su span y sus
 trazas. `scripts/integration_order.py` ordena con eso, las restricciones
 declaradas y el acoplamiento detectado, y simula los conflictos. Cada lote pasa
 por la compuerta compilar → aserciones → reanclar. Ver

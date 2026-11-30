@@ -185,7 +185,7 @@ python scripts/impact_graph.py --repo <directorio> --run-code-graph ../code-grap
 - Un import nuevo que no resuelve se lista aparte (`new_unresolved_imports`):
   puede ser un import opcional guardado con `try/except ImportError`, y el
   escaneo de texto no distingue una cosa de la otra.
-- `usesRemoved` es una heurística textual: da candidatos, no conflictos
+- `b_starts_using_what_a_removes` / `a_starts_using_what_b_removes` son heurísticas textuales: dan candidatos, no conflictos
   confirmados.
 - Que una rama fusione limpio no dice que compile.
 - La simulación necesita git ≥ 2.40 (`merge-tree --merge-base`); con menos,

@@ -184,7 +184,7 @@ decisión del coordinador, jamás de esta herramienta.
 comandos, dónde, con qué timeout y la cadena de evidencia; el aislamiento lo
 aporta el propio argv (por ejemplo un contenedor). La invocación sin shell
 elimina la inyección; los comandos de clase PROTECTED (`clean`, `reset`,
-`push`, …) no tienen sitio en un contrato de compuerta.
+`push`, …) no deben aparecer en un contrato de compuerta: es una regla del coordinador, no una comprobacion del gate — `load_gate` valida formas (nombre, argv, timeout, cwd), no la clase del comando.
 
 ## 3. Estados, rehidratación e integridad de contexto
 

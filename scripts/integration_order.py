@@ -30,6 +30,11 @@ from impact_graph import (CODE_GRAPH_LIMITATIONS, KERNEL_THRESHOLD, LIMITATIONS,
                           from_git as sources_of, unresolved_internals)
 
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]{2,}')
+SHORT_TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]{1,}')
+# identifiers so common that coupling on them is noise, not signal;
+# 'id' is deliberately NOT in the stoplist: id -> identifier renames are canonical
+SHORT_STOP = {'if', 'in', 'is', 'it', 'to', 'of', 'as', 'by', 'or', 'on', 'do', 'an',
+              'at', 'be', 'so', 'no', 'up', 'us', 'we', 'my', 'he', 'me'}
 MERGE_TREE_WRITE_TREE = (2, 40)   # git merge-tree --write-tree --merge-base appeared here
 GATE = ['compile',
         'assertions: run the invariant contract and the error contracts on the golden flows',
@@ -51,8 +56,14 @@ def changed_files(repo, baseline, branch):
     index = 0
     while index + 1 < len(tokens) and tokens[index]:
         status, path = tokens[index], tokens[index + 1]
+        # git puts the OLD path first, the NEW path second (R100\0old\0new\0):
+        # both belong to the change, and the surviving path is the one other
+        # branches overlap with. Recording only the old path hid rename/modify
+        # conflicts and mis-scored the kernel.
         files[path] = status[0]
-        index += 3 if status[0] in 'RC' else 2  # a rename or copy carries the old path too
+        if status[0] in 'RC' and index + 2 < len(tokens):
+            files[tokens[index + 2]] = status[0]
+        index += 3 if status[0] in 'RC' else 2
     return files
 
 
@@ -61,12 +72,18 @@ def token_delta(repo, baseline, branch):
     diff = git(repo, 'diff', *PATCH_SAFETY, '--unified=0', '--no-color', f'{baseline}...{branch}')
     removed, added = set(), set()
     for line in diff.splitlines():
-        if line.startswith(('+++', '---')):
+        # file headers are exactly '+++ b/...' / '--- a/...'; a content line like
+        # '++++ titulo' starts with four pluses and must stay in the sets
+        if line.startswith('+++ ') and not line.startswith('++++'):
+            continue
+        if line.startswith('--- ') and not line.startswith('----'):
             continue
         if line.startswith('+'):
             added.update(TOKEN.findall(line))
+            added.update(t for t in SHORT_TOKEN.findall(line) if t not in SHORT_STOP)
         elif line.startswith('-'):
             removed.update(TOKEN.findall(line))
+            removed.update(t for t in SHORT_TOKEN.findall(line) if t not in SHORT_STOP)
     return removed - added, added - removed
 
 
@@ -114,7 +131,18 @@ class MergeSimulation:
 
 
 def propose_order(branches, core, related, declared):
-    """Declared constraints first, then the core, then the least coupled, then by name."""
+    """Declared constraints first, then the core, then the least coupled, then by name.
+
+    Defense in depth: plan() validates before calling, but this is a public API."""
+    if not all(isinstance(branch, str) for branch in branches):
+        raise Blocked('BRANCHES_MUST_BE_STRINGS')
+    deduped = []
+    for first, second in declared:
+        if first == second:
+            raise Blocked('SELF_DEPENDENCY')
+        if (first, second) not in deduped:
+            deduped.append((first, second))  # a repeated constraint is a typo, not a cycle
+    declared = deduped
     waiting_for = {b: set() for b in branches}
     unlocks = {b: [] for b in branches}
     for before, after in declared:
@@ -227,11 +255,16 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
         components(pattern)  # syntax only: the glob has to be a canonical path pattern
     if not 0 < threshold <= 1:
         raise Blocked('INVALID_KERNEL_THRESHOLD')
+    if not all(isinstance(branch, str) for branch in branches):
+        raise Blocked('BRANCHES_MUST_BE_STRINGS')
     declared = []
     for first, second in before:
         if first not in branches or second not in branches:
             raise Blocked('BEFORE_REFERENCES_UNKNOWN_BRANCH')
-        declared.append((first, second))
+        if first == second:
+            raise Blocked('SELF_DEPENDENCY')
+        if (first, second) not in declared:
+            declared.append((first, second))  # a repeated constraint is a typo, not a cycle
 
     changes = {b: changed_files(repo, baseline, b) for b in branches}
     deltas = {b: token_delta(repo, baseline, b) for b in branches}
@@ -342,6 +375,13 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
             steps = []
             for number, batch in enumerate(batches, 1):
                 for branch in batch:
+                    if git(repo, 'merge-base', baseline, branch) != baseline:
+                        # A rebased branch does not descend from the baseline:
+                        # simulating with a forced merge-base silently dropped
+                        # the baseline's own changes (false clean, git-verified).
+                        steps.append({'batch': number, 'branch': branch, 'clean': None,
+                                      'conflicts': ['BASELINE_DIVERGED: not simulated; rebase onto the baseline first']})
+                        continue
                     clean, conflicts = merger.merge(branch)
                     steps.append({'batch': number, 'branch': branch, 'clean': clean,
                                   'conflicts': conflicts})
@@ -392,7 +432,8 @@ def main():
         code_graph = json.loads(Path(a.code_graph).read_text(encoding='utf-8')) if a.code_graph else None
         result = plan(a.repo, a.baseline, [b for b in a.branches.split(',') if b], patterns, before,
                       graph, a.kernel_threshold, code_graph, a.run_code_graph)
-    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+    except (Blocked, Denied, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
+            RecursionError, AttributeError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}))
         return 2
     print(json.dumps(result, indent=2))

@@ -121,7 +121,7 @@ def main():
     a = ap.parse_args()
     try:
         r = verify(*[load_observation(f) for f in (a.contract, a.baseline, a.current)])
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, RecursionError) as e:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(e)}))
         return 2
     print(json.dumps(r, indent=2))

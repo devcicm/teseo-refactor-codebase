@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -59,8 +60,15 @@ class ContractError(ValueError):
     pass
 
 
+ISO_STRICT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
+                       r'(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})')
+
+
 def _timestamp(value):
-    if not isinstance(value, str):
+    """Own shape check before fromisoformat: 3.11+ accepts forms
+    ('2026-01-01T00:00+00') that 3.9 rejects, and the gate must be
+    reproducible across interpreters."""
+    if not isinstance(value, str) or not ISO_STRICT.fullmatch(value):
         raise ContractError('BAD_TIMESTAMP')
     parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if parsed.tzinfo is None:
@@ -68,20 +76,34 @@ def _timestamp(value):
     return parsed
 
 
+def _reject_constant(name):
+    raise ValueError('NON_FINITIVE_CONSTANT: ' + name)
+
+
 def read_events(path):
-    """(rows, warnings). A torn tail is reported, never written back: the validator is read-only."""
-    raw = Path(path).read_bytes()
+    """(rows, warnings). CRLF line endings are normalized (a Windows editor must
+    not turn every row into tampering); a torn tail is reported, never written
+    back: the validator is read-only. NaN/Infinity literals are rejected."""
+    raw = Path(path).read_bytes().replace(b'\r\n', b'\n')
+    decode = raw.decode('utf-8-sig')
     rows, warnings = [], []
-    for index, line in enumerate(raw.split(b'\n')):
+    lines = decode.split('\n')
+    terminated = decode.endswith('\n')
+    for index, line in enumerate(lines):
         if not line.strip():
             continue
         try:
-            rows.append(json.loads(line.decode('utf-8')))
-        except ValueError:
-            if index == len(raw.split(b'\n')) - 1 and not raw.endswith(b'\n'):
+            rows.append(json.loads(line, parse_constant=_reject_constant))
+        except ValueError as exc:
+            is_last = index == len(lines) - 1
+            if is_last and not terminated and 'NON_FINITIVE' not in str(exc):
                 warnings.append(f'{index}:TORN_TAIL_IGNORED')
                 break
-            raise ContractError(f'{index}:CORRUPT_LINE') from None
+            raise ContractError(f'{index}:CORRUPT_LINE') from exc
+    if rows and decode.endswith(chr(13)) and not any(w.endswith('TORN_TAIL_IGNORED') for w in warnings):
+        # a lone CR at the end: an append interrupted between CR and LF. The row
+        # parsed (CR is JSON whitespace) but it was never durably terminated.
+        warnings.append(f'{len(lines) - 1}:UNTERMINATED_TAIL')
     return rows, warnings
 
 
@@ -98,7 +120,13 @@ def validate_trace(rows, catalog=None):
         if not isinstance(row, dict):
             problems.append(f'{tag}:NOT_AN_OBJECT')
             continue
-        if row.get('hash') != row_digest(row):
+        try:
+            digest = row_digest(row)
+        except ValueError:
+            # a non-finite metric cannot even be hashed: tag it instead of crashing
+            problems.append(f'{tag}:BAD_METRICS')
+            continue
+        if row.get('hash') != digest:
             problems.append(f'{tag}:TAMPERED')
             continue
         if row.get('prev') != head:
@@ -107,7 +135,7 @@ def validate_trace(rows, catalog=None):
         head = row['hash']
         try:
             moment = _timestamp(row.get('ts'))
-        except ContractError as exc:
+        except (ContractError, ValueError) as exc:
             problems.append(f'{tag}:{exc}')
             continue
         if last_ts is not None and moment < last_ts:
@@ -126,13 +154,17 @@ def validate_trace(rows, catalog=None):
             problems.append(f'{tag}:FOREIGN_TRACE_ID')
         metrics = row.get('metrics', {})
         if metrics and (not isinstance(metrics, dict)
-                        or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in metrics.values())):
+                        or any(not isinstance(v, (int, float)) or isinstance(v, bool)
+                                or not math.isfinite(v) for v in metrics.values())):
             problems.append(f'{tag}:BAD_METRICS')
         evidence = row.get('evidence', [])
         if evidence and (not isinstance(evidence, list)
                          or any(not isinstance(e, str) or not e for e in evidence)):
             problems.append(f'{tag}:BAD_EVIDENCE')
         span_id = row.get('spanId')
+        if root is None and event != 'RUN_START':
+            # a story that does not start at its beginning can hide anything before it
+            problems.append(f'{tag}:ROOT_NOT_FIRST')
         if event == 'RUN_START':
             if root is not None:
                 problems.append(f'{tag}:SECOND_ROOT')
@@ -163,11 +195,12 @@ def validate_trace(rows, catalog=None):
                 problems.append(f'{tag}:VERDICT_NOT_INDEPENDENT')
             if row.get('refs', {}).get('verdict') not in VERDICTS:
                 problems.append(f'{tag}:BAD_VERDICT')
-            else:
+            elif root is not None:
                 verdicts.append({'span': span_id, 'verdict': row['refs']['verdict'], 'ts': row.get('ts')})
         elif event == 'GATE_RESULT':
             refs = row.get('refs', {})
-            if not isinstance(refs, dict) or not refs.get('gate') or refs.get('result') not in ('PASS', 'FAIL', 'BLOCKED'):
+            gate_name = refs.get('gate') if isinstance(refs, dict) else None
+            if not isinstance(gate_name, str) or not gate_name.strip() or refs.get('result') not in ('PASS', 'FAIL', 'BLOCKED'):
                 problems.append(f'{tag}:INCOMPLETE_GATE')
         elif event == 'OPER':
             # Every file operation declares, at the moment it happens, what piece it
@@ -207,6 +240,9 @@ def validate_trace(rows, catalog=None):
                 problems.append(f'{tag}:INCIDENT_WITHOUT_CAUSE')
     if root is None:
         warnings.append('NO_ROOT')
+        foreign_ids = {r.get('traceId') for r in rows if isinstance(r, dict)}
+        if len(foreign_ids) > 1:
+            problems.append('MULTIPLE_TRACE_IDS')
     still_open = sorted(set(started) - set(ended_at))
     if still_open:
         warnings.append('UNCLOSED_SPANS:' + ','.join(still_open[:5]))
@@ -247,7 +283,7 @@ def _location(index, row):
     if not isinstance(location, dict) or location.get('kind') not in LOCATION_KINDS:
         return f'{index}:MISSING_OR_UNKNOWN_LOCATION'
     kind, ref = location['kind'], location.get('ref')
-    if kind == 'commit' and not (isinstance(ref, str) and re.fullmatch(r'[a-f0-9]{40,64}', ref)):
+    if kind == 'commit' and not (isinstance(ref, str) and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', ref)):
         return f'{index}:BAD_COMMIT_REF'
     if kind == 'ledger' and not (isinstance(ref, int) and not isinstance(ref, bool) and ref > 0):
         return f'{index}:BAD_LEDGER_REF'
@@ -304,6 +340,9 @@ def validate_inventory(rows, ledger=None, root=None):
         if not isinstance(phase, str) or not PHASE.fullmatch(phase):
             problems.append(f'{tag}:BAD_PHASE')
         evidence = row.get('evidence') or []
+        if evidence and (not isinstance(evidence, list)
+                         or any(not isinstance(e, str) or not e for e in evidence)):
+            problems.append(f'{tag}:BAD_EVIDENCE')
         if state in EVIDENCE_STATES and (not isinstance(evidence, list) or not evidence):
             problems.append(f'{tag}:EVIDENCE_REQUIRED')
         if state in PLACED_STATES:
@@ -320,7 +359,8 @@ def validate_inventory(rows, ledger=None, root=None):
                     expected = EVIDENCE_FOR.get(state)
                     if expected and recorded.get('op') != expected:
                         problems.append(f'{tag}:LEDGER_MISMATCH')
-                    if kind == 'STEP' and recorded.get('stepId') != piece and not str(recorded.get('stepId', '')).endswith(piece):
+                    piece_tail = piece.rsplit('/', 1)[-1]
+                    if kind == 'STEP' and recorded.get('stepId') != piece_tail and not str(recorded.get('stepId', '')).endswith('/' + piece_tail):
                         problems.append(f'{tag}:LEDGER_PIECE_MISMATCH')
             if root is not None and kind_of == 'path' and not (Path(root) / ref).exists():
                 problems.append(f'{tag}:LOCATION_MISSING')
@@ -335,16 +375,16 @@ def validate_inventory(rows, ledger=None, root=None):
 
 def load_catalog(path):
     """Type ids of the incident catalog: references/cataloga-problemas.json."""
-    document = json.loads(Path(path).read_text(encoding='utf-8'))
+    document = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     types = document.get('types') if isinstance(document, dict) else None
     if not isinstance(types, list) or not types:
         raise ContractError('BAD_CATALOG')
     ids = set()
     for entry in types:
         if (not isinstance(entry, dict)
-                or not isinstance(entry.get('id'), str) or not entry['id']
-                or not isinstance(entry.get('nombre'), str) or not entry['nombre']
-                or not isinstance(entry.get('prevencion'), str) or not entry['prevencion']):
+                or not isinstance(entry.get('id'), str) or not entry['id'].strip()
+                or not isinstance(entry.get('nombre'), str) or not entry['nombre'].strip()
+                or not isinstance(entry.get('prevencion'), str) or not entry['prevencion'].strip()):
             raise ContractError('BAD_CATALOG')
         if entry['id'] in ids:
             raise ContractError('BAD_CATALOG')
@@ -354,7 +394,7 @@ def load_catalog(path):
 
 def load_run_state(path):
     """RUN-STATE.json: the where-am-I-now snapshot of a run. One JSON document."""
-    state = json.loads(Path(path).read_text(encoding='utf-8'))
+    state = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     if not isinstance(state, dict):
         raise ContractError('BAD_RUN_STATE')
     return state
@@ -452,7 +492,7 @@ def main():
             statuses.append(result['run_state']['status'])
         result['status'] = ('BLOCKED' if 'BLOCKED' in statuses
                             else 'PARTIAL' if 'PARTIAL' in statuses else 'VERIFIED')
-    except (ContractError, ValueError, OSError, KeyError, TypeError) as exc:
+    except (ContractError, ValueError, OSError, KeyError, TypeError, RecursionError, AttributeError) as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}))
         return 2
     print(json.dumps(result, indent=2))

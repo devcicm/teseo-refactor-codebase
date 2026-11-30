@@ -196,10 +196,13 @@ def write_atomic(fd, name, data, mode=None, owner=None):
 
 
 def row_digest(row):
-    """SHA-256 of a row without its own hash: what the next row's prev points at."""
+    """SHA-256 of a row without its own hash: what the next row's prev points at.
+
+    allow_nan=False: a NaN metric must fail here, at the write, instead of
+    poisoning the chain with a float that no other JSON reader accepts."""
     body = {k: v for k, v in row.items() if k != 'hash'}
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':'),
-                                     ensure_ascii=False).encode('utf-8')).hexdigest()
+                                     ensure_ascii=False, allow_nan=False).encode('utf-8')).hexdigest()
 
 
 def encode_row(row):
@@ -566,7 +569,7 @@ def main():
     try:
         result = run(args.contract, args.intent, args.content_file, args.operation == 'recover')
     except (Blocked, Denied, KeyError, ValueError, TypeError, AttributeError, OSError,
-            subprocess.SubprocessError) as e:
+            subprocess.SubprocessError, RecursionError) as e:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(e)}), file=sys.stderr)
         return 2
     print(json.dumps(result))

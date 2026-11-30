@@ -236,11 +236,19 @@ class KernelTests(unittest.TestCase):
         broken, evaluated = impact_graph.broken_references(before, impact_graph.Graph(fixed))
         self.assertEqual((broken, evaluated), ([], True))
 
-    def test_dunder_all_overrides_the_symbol_surface(self):
+    def test_dunder_all_filters_import_star_but_named_imports_bind_by_name(self):
+        # __all__ filters `import *`, NOT `from X import hidden`: Python binds any
+        # top-level name, so the faithful surface is the union (report 2 #3).
         tree = with_change(PY_APP, 'kernel/engine.py',
                            'from .config import load\n\n__all__ = ["run"]\n\n\ndef run():\n    return load()\n\n\ndef hidden():\n    return 1\n')
         graph = impact_graph.Graph(tree)
-        self.assertEqual(graph.exported['kernel/engine.py'], {'run'})
+        self.assertEqual(graph.exported['kernel/engine.py'], {'run', 'hidden', 'load'})
+        # deleting `hidden` while another module does `from .engine import hidden` is a break
+        tip = dict(tree)
+        tip['kernel/engine.py'] = tree['kernel/engine.py'].replace('def hidden():\n    return 1\n', '')
+        tip['kernel/__init__.py'] = 'from .engine import run, hidden\n'
+        broken, _ = impact_graph.broken_references(impact_graph.Graph(tree), impact_graph.Graph(tip))
+        self.assertEqual([(b['symbol'], b['consumers']) for b in broken], [('hidden', ['kernel/__init__.py'])])
 
     def test_a_graph_without_sources_cannot_check_symbols(self):
         graph = impact_graph.Graph.from_edges([['a.py', 'b.py']])

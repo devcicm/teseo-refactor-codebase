@@ -143,7 +143,7 @@
     {
       "id": "RUNTIME_TELEMETRY",
       "status": "TESTED_SCOPE",
-      "claim": "Importa un volcado de spans OTel (solo code.* y build.id/service.version; los demas atributos no se leen) y produce aristas runtime vs estaticas, cobertura de flujos por archivo y pin de build. Muestreo: ausencia de span no es ausencia de dependencia. Observacion, nunca autorizacion",
+      "claim": "Importa un volcado de spans OTel (solo code.filepath y code.function, mas build.id/service.version; los demas atributos no se leen) y produce aristas runtime vs estaticas, cobertura de flujos por archivo y pin de build. Muestreo: ausencia de span no es ausencia de dependencia. Observacion, nunca autorizacion",
       "evidence": [
         "scripts/telemetry.py",
         "references/telemetria-runtime.md",
@@ -325,7 +325,8 @@
       "status": "TESTED_SCOPE",
       "claim": "RECOVER recrea un objetivo borrado si el respaldo es valido y el ledger conoce su modo; un WRITE nunca crea archivos",
       "evidence": [
-        "references/gobernanza-v2.5.md"
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
       ]
     },
     {
@@ -333,7 +334,8 @@
       "status": "TESTED_SCOPE",
       "claim": "Opcional: con stepApproval \"coordinator\" cada WRITE exige una fila del coordinador con paso, ruta y hash del contenido exactos; RECOVER no la requiere",
       "evidence": [
-        "references/gobernanza-v2.5.md"
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
       ]
     }
   ]
