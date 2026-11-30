@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "product": "refactor-codebase",
+  "version_source": "VERSION.json",
+  "classification_rules": {
+    "TESTED_SCOPE": "Capacidad implementada y verificada en fixtures especificos; no garantia universal.",
+    "IMPLEMENTED_LIMITED": "Existe implementacion; alcance o dependencias estan limitados.",
+    "DOCUMENTED_PROCEDURE": "Procedimiento requerido de agente, no ejecutor autonomo.",
+    "NOT_IMPLEMENTED": "No afirmar capacidad automatica."
+  },
+  "capabilities": [
+    {
+      "id": "CATALOG_77",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "77 criterios disponibles para auditoria, no 77 detectores automaticos",
+      "evidence": [
+        "references/criterios.md"
+      ]
+    },
+    {
+      "id": "DISCOVERY_STATIC",
+      "status": "TESTED_SCOPE",
+      "claim": "Inspeccion estatica acotada de archivos y patrones; hallazgos candidatos. En Windows lee con comprobaciones de ruta y lo declara en confinement/limitations",
+      "evidence": [
+        "scripts/discover.py",
+        "scripts/path_policy.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "ASSERTION_INVENTORY",
+      "status": "TESTED_SCOPE",
+      "claim": "discover.py cuenta construcciones de asercion por lenguaje y declara que flag puede apagarlas en ejecucion. Inventario textual (incluye comentarios y cadenas): candidato, no hallazgo",
+      "evidence": [
+        "scripts/discover.py",
+        "references/aserciones.md",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "ENVIRONMENT_INVENTORY",
+      "status": "IMPLEMENTED_LIMITED",
+      "claim": "Inventario pasivo de artefactos observables; no verifica runtimes ejecutandolos",
+      "evidence": [
+        "scripts/environment_probe.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "PATH_POLICY",
+      "status": "TESTED_SCOPE",
+      "claim": "Matcher por componentes memoizado; rechaza rutas no canonicas, '..' y .git en cualquier mayuscula. La escritura confinada solo existe en POSIX",
+      "evidence": [
+        "scripts/path_policy.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "GIT_GUARD",
+      "status": "TESTED_SCOPE",
+      "claim": "Detecta ciertas derivas Git sin ejecutar fsmonitor, hooks, filtros ni drivers de diff del repo; no inspecciona submodulos ni bloquea escrituras ajenas",
+      "evidence": [
+        "scripts/git_guard.py",
+        "tests/test_git_guard.py"
+      ]
+    },
+    {
+      "id": "ATOMIC_FILE_WRITE",
+      "status": "TESTED_SCOPE",
+      "claim": "Sustitucion y recuperacion de un archivo regular existente conservando modo y dueno; no estado externo, xattrs ni ACL",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "INVARIANT_VERIFIER",
+      "status": "TESTED_SCOPE",
+      "claim": "Cinco comparadores; exact es estricto por tipo JSON. normalized y schema de paridad.md NO estan implementados",
+      "evidence": [
+        "scripts/verify_invariants.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "EVIDENCE_GRAPH",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida estructura y enlaces declarados; un nodo sin enlaces deja el grafo en PARTIAL. No prueba causalidad",
+      "evidence": [
+        "scripts/evidence_graph.py",
+        "tests/test_v25_evidence.py"
+      ]
+    },
+    {
+      "id": "RUN_STATE_SNAPSHOT",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida RUN-STATE.json (foto de donde-estoy): esquema, estado, commits congelados, pendientes cruzados contra el inventario (existentes y no cerrados) y runId contra la traza. Foto escrita por el coordinador, no verdad autoejecutada",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/adopcion-y-estado.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "ONBOARDING_PATHS",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Onboarding brownfield por capas (contrato+runner -> kernel -> estante -> evaluador -> gate -> telemetria) y greenfield preventivo (disciplina desde el primer commit; arqueologia y paridad no aplican). Orden y tabla de decision documentados; la adopcion es procedimiento, no ejecutor",
+      "evidence": [
+        "references/adopcion-y-estado.md",
+        "SKILL.md"
+      ]
+    },
+    {
+      "id": "BREAKS_REFERENCE",
+      "status": "TESTED_SCOPE",
+      "claim": "Detecta simbolos que una rama deja de exportar mientras otro modulo los importa por nombre (Python via ast, JS/TS por regex, simbolos de code-graph cuando el grafo los trae). Candidato que prioriza la compuerta: dispatch dinamico, getattr y star-imports son invisibles",
+      "evidence": [
+        "scripts/impact_graph.py",
+        "scripts/integration_order.py",
+        "tests/test_v25_impact.py",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "GATE_RUNNER",
+      "status": "TESTED_SCOPE",
+      "claim": "Ejecuta la compuerta bajo contrato: solo argv literal del coordinador, timeout obligatorio, locks de ledger y worktree tomados, resultado y hash de salida en el ledger encadenado. Modo plan que no ejecuta. El baseline nunca avanza aqui",
+      "evidence": [
+        "scripts/gate_runner.py",
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_gate.py"
+      ]
+    },
+    {
+      "id": "GATE_SANDBOX",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "La compuerta no es un sandbox OS: un build hace lo que un build hace. Se garantiza que comandos, donde, con que timeout y la cadena de evidencia; el aislamiento lo aporta el propio argv (por ejemplo un contenedor)",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "scripts/gate_runner.py"
+      ]
+    },
+    {
+      "id": "RUNTIME_TELEMETRY",
+      "status": "TESTED_SCOPE",
+      "claim": "Importa un volcado de spans OTel (solo code.filepath y code.function, mas build.id/service.version; los demas atributos no se leen) y produce aristas runtime vs estaticas, cobertura de flujos por archivo y pin de build. Muestreo: ausencia de span no es ausencia de dependencia. Observacion, nunca autorizacion",
+      "evidence": [
+        "scripts/telemetry.py",
+        "references/telemetria-runtime.md",
+        "tests/test_v25_telemetry.py"
+      ]
+    },
+    {
+      "id": "OPERATION_REFS",
+      "status": "TESTED_SCOPE",
+      "claim": "Toda operacion sobre archivos se anota en la traza como OPER en el momento de hacerse, con pieza, ruta y ubicacion bien formada; sin ellas es BLOCKED",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/cataloga-problemas.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "INCIDENT_CATALOG",
+      "status": "TESTED_SCOPE",
+      "claim": "Incidentes con tipo del catalogo, problema, causa y solucion; el resumen cuenta por tipo y marca los recurrentes. La metodologia DMAIC/5S/Kaizen es procedimiento: no hay calculo de sigma",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/cataloga-problemas.json",
+        "references/cataloga-problemas.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "PROCESS_TRACE",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida y resume la traza del proceso (TRACE-LEDGER.jsonl encadenada por hash): anidamiento de spans, roles, veredictos solo del evaluador. Registro del proceso, no telemetria del programa",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/evaluacion-y-observabilidad.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "PIECE_INVENTORY",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida el inventario de piezas: toda pieza existente tiene ubicacion bien formada (commit, linea de ledger, respaldo, ruta o documento) y toda ubicacion es cruzable con el ledger y el checkout",
+      "evidence": [
+        "scripts/process_trace.py",
+        "references/evaluacion-y-observabilidad.md",
+        "tests/test_v25_trace.py"
+      ]
+    },
+    {
+      "id": "EVALUATOR_ROLE",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Verificador externo solo lectura: corrobora evidencia re-derivable al cierre de fase y sprint, jamas por paso; solo la integracion al baseline espera su veredicto (PENDING_VERIFICATION si se vence verdictDueAt). Procedimiento de coordinacion: no hay ejecutor automatico del evaluador",
+      "evidence": [
+        "references/evaluacion-y-observabilidad.md",
+        "references/gobernanza-v2.5.md",
+        "references/plantillas.md"
+      ]
+    },
+    {
+      "id": "KERNEL_FROM_CODE",
+      "status": "TESTED_SCOPE",
+      "claim": "Deriva del codigo, sin declarar carpetas, que modulos son el kernel (a los que llega casi todo punto de entrada) y da por cambio su criticidad, su span y sus trazas. Marca unusable cuando un import roto deja sin cargar a todos los puntos de entrada. Mide lo que no ve (resolution/blind_spots). Escaneo integrado: Python (ast) y JS/TS; otros lenguajes con code-graph",
+      "evidence": [
+        "scripts/impact_graph.py",
+        "references/concurrencia-y-orden.md",
+        "tests/test_v25_impact.py",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "CODE_GRAPH_BRIDGE",
+      "status": "TESTED_SCOPE",
+      "claim": "Importa el graph.json de devcicm/code-graph (cualquier lenguaje que el lea) o lo ejecuta de forma opt-in sobre el baseline y las puntas de rama; es el unico lugar donde se lanza un programa. Solo observa: sus puntuaciones no son autorizaciones",
+      "evidence": [
+        "scripts/impact_graph.py",
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_impact.py",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "INTEGRATION_ORDER",
+      "status": "TESTED_SCOPE",
+      "claim": "Propone orden y lotes de integracion para ramas en paralelo a partir del kernel derivado del baseline, de restricciones declaradas y del acoplamiento detectado, y simula conflictos con merge-tree sin escribir en el repo. No rebasa, no fusiona ni compila",
+      "evidence": [
+        "scripts/integration_order.py",
+        "references/concurrencia-y-orden.md",
+        "tests/test_v25_integration.py"
+      ]
+    },
+    {
+      "id": "PARALLEL_INTEGRATION",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "El runner no detecta en escritura que dos worktrees cambian el mismo archivo; no hay cola de integracion, rebase automatico ni coordinacion entre maquinas",
+      "evidence": [
+        "references/concurrencia-y-orden.md"
+      ]
+    },
+    {
+      "id": "STEP_DEPENDENCIES",
+      "status": "TESTED_SCOPE",
+      "claim": "Un paso puede declarar dependsOn (runId/stepId) y el WRITE no procede hasta que esos pasos consten como COMMITTED en el ledger compartido",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "MULTI_COORDINATOR_EXCLUSION",
+      "status": "TESTED_SCOPE",
+      "claim": "Dos coordinadores con ledgers distintos no escriben a la vez el mismo worktree (lock sobre su directorio git). No coordina entre maquinas",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "LEDGER_CHAIN",
+      "status": "TESTED_SCOPE",
+      "claim": "Filas del ledger encadenadas por SHA-256: detectan reescritura, borrado o reorden internos. No un truncamiento por el final: fijar ledgerHead fuera",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "ARCHITECTURE_AS_IS",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "El agente reconstruye diagramas; no hay generador automatico universal",
+      "evidence": [
+        "references/diagramas.md",
+        "references/reconstruccion-bidireccional.md"
+      ]
+    },
+    {
+      "id": "VERSION_PURPOSE_GATE",
+      "status": "TESTED_SCOPE",
+      "claim": "Auditor estatico de manifiestos propios (raiz y workspaces anidados hasta 4 niveles) y coherencia interna de la distribucion, no prueba compatibilidad runtime",
+      "evidence": [
+        "scripts/version_audit.py",
+        "tests/test_version_audit.py"
+      ]
+    },
+    {
+      "id": "LEGACY_PROBE_COMPAT",
+      "status": "IMPLEMENTED_LIMITED",
+      "claim": "runtime_probe.py es pasivo por defecto; --node lanza node desde el PATH solo si se pide",
+      "evidence": [
+        "scripts/runtime_probe.py",
+        "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "OS_SANDBOX",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "El paquete no suministra sandbox OS ni control de principal separado",
+      "evidence": [
+        "references/gobernanza-v2.5.md"
+      ]
+    },
+    {
+      "id": "EXTERNAL_STATE_RECOVERY",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "No restaura bases de datos, servicios ni transacciones externas",
+      "evidence": [
+        "references/gobernanza-v2.5.md"
+      ]
+    },
+    {
+      "id": "NON_POSIX_RUNNER_HOST",
+      "status": "NOT_IMPLEMENTED",
+      "claim": "teseo_runner.py y git_guard.py necesitan host POSIX y /usr/bin/git; en otros hosts responden BLOCKED (WSL sirve en Windows)",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "RECOVER_DELETED_TARGET",
+      "status": "TESTED_SCOPE",
+      "claim": "RECOVER recrea un objetivo borrado si el respaldo es valido y el ledger conoce su modo; un WRITE nunca crea archivos",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "INTENT_APPROVAL",
+      "status": "TESTED_SCOPE",
+      "claim": "Opcional: con stepApproval \"coordinator\" cada WRITE exige una fila del coordinador con paso, ruta y hash del contenido exactos; RECOVER no la requiere",
+      "evidence": [
+        "references/gobernanza-v2.5.md",
+        "tests/test_v25_runner.py"
+      ]
+    }
+  ]
+}

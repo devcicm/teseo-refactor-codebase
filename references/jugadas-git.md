@@ -5,6 +5,14 @@ restricciones y una condición de salida. NO ejecutar jugadas por rutina: las
 elige la hipótesis y el permiso. Las operaciones de lectura pueden realizarse
 sin mutar el repo; las otras pasan por `Execution Governance`.
 
+**Leer un parche también ejecuta código del repo.** `diff`, `log -p`, `show` y
+`range-diff` aplican los drivers que el propio repositorio configure
+(`diff.<nombre>.command` o `diff.<nombre>.textconv` en `.git/config`, activados
+desde `.gitattributes`). Añadir siempre `--no-ext-diff --no-textconv`.
+`diff.external=false` y `GIT_EXTERNAL_DIFF=0` no sirven: git intenta ejecutar un
+programa llamado «false» o «0» y el diff falla. `status`, `rev-parse` y `log
+--oneline` no pintan parches y no necesitan nada.
+
 ## CARTA A — Arqueología histórica (READ)
 
 **Pregunta:** ¿qué decisión/estado originó una pieza?

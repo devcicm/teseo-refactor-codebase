@@ -14,7 +14,21 @@ description: >
   contrato; se clasifican y documentan, pero no se ejecutan como refactor puro.
 ---
 
-# Refactorización de codebase (protocolo de Teseo) — v2.4
+# Refactorización de codebase (protocolo de Teseo) — v2.5.0
+
+## Identidad de version, propósito y release
+
+La fuente canónica del release es `VERSION.json` (`2.5.0`, release
+sin publicar como versión estable); el esquema de protocolo del runner es
+`teseo-v2.5` y es **independiente** de la versión de la distribución.
+Los 77 criterios se custodian por SHA-256 y cuenta, no por una promesa de
+77 transformadores automáticos. `CAPABILITIES.json` es el inventario
+verificable de lo implementado, probado, documental y pendiente.
+
+Antes de refactorizar, reconcilia el **propósito declarado y comprobado**
+del proyecto, su versionado efectivo y la compatibilidad de cada dimensión
+activa E(P). Si la versión real es incierta, NO afirmar equivalencia total.
+Ver `references/versionado-y-proposito.md` y `scripts/version_audit.py`.
 
 ## Principio rector
 
@@ -67,6 +81,36 @@ requieren un `RUN-CONTRACT.json` confiable, verificación de identidad pre/post 
 un runner capaz de imponer restricciones reales. Las instrucciones Markdown o
 un preflight opcional **no son un sandbox**. Ver `references/git-maquina-tiempo.md`,
 `references/gobernanza-ejecucion.md` y `references/jugadas-git.md`.
+
+## Cuarto mandato v2.5: evidencia y ejecución mínima verificable
+
+La v2.5 añade `references/gobernanza-v2.5.md` y herramientas ejecutables
+acotadas. La gobernanza real no nace de escribir reglas: antes de cada cambio
+se verifica identidad Git, ámbito de archivo, autorización con caducidad,
+preimagen y postimagen. Se emplea `scripts/path_policy.py` para detectar
+symlinks/rutas fuera de alcance; `scripts/teseo_runner.py` sólo permite reemplazo
+atómico/recuperación de archivos existentes bajo contrato confiable externo.
+Cuando el entorno no permita enforcement verificable, **BLOCKED**: no habilitar
+escrituras directas como atajo.
+
+Fuera de un host POSIX (Linux, macOS, WSL) el runner y el guard responden
+`BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`), no degradan. El
+descubrimiento (`discover.py`, `environment_probe.py`) sí funciona y declara en
+`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles.
+
+La inspección pasiva no debe ejecutar ejecutables encontrados en `PATH`, hooks,
+fsmonitor, filtros o scripts del proyecto. El guard neutraliza los filtros que el
+repo configure; `runtime_probe.py` sólo lanza `node` si se pide con `--node`. El
+conjunto de invariantes se
+verifica por contratos explícitos mediante `scripts/verify_invariants.py`;
+`VERIFIED` es específico al alcance, no equivalencia absoluta. Los vínculos
+de `scripts/evidence_graph.py` requieren fuente/hash, pero no prueban causalidad.
+
+**No confundir el alcance implementado:** la primitiva v2.5 cubre archivos
+regulares existentes en POSIX y recuperación de su contenido. No provee
+transacciones multiarchivo, aislamiento de todos los procesos, recuperación
+de efectos externos ni coordinación distribuida. Los demás flujos siguen
+sujetos a aprobación, simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
 
 ## Líneas rojas (no negociables)
 
@@ -189,7 +233,7 @@ Construye E(P) por **activación condicional**. Para cada dimensión candidata:
 Usa `references/entorno-operacional.md` para el contrato y
 `references/adaptadores.md` para perfiles tecnológicos **opcionales**. Los
 adaptadores son ejemplos de implementación del contrato, no requisitos.
-`scripts/environment_probe.py` da inventario genérico read-only; scripts bajo
+`scripts/environment_probe.py` da inventario pasivo sin ejecutar herramientas detectadas; scripts bajo
 `scripts/adapters/` sólo se usan cuando el discovery confirma esa tecnología.
 
 ### Fase 0E — Reconstrucción bidireccional y segmentación
@@ -218,7 +262,7 @@ marcar LIMITATION y crear un snapshot seguro sólo mediante autorización.
   después de pérdida/compactación de contexto. Prohibir cambios de rama o
   repositorio implícitos. Un cambio HEAD esperado por commit validado se acepta
   sólo tras actualizar checkpoint por el coordinador.
-- `scripts/git_guard.py` sirve para inspeccionar y detectar deriva en lectura;
+- `scripts/git_guard.py` evita fsmonitor/hook de Git configurado en el repo al inspeccionar y sirve para detectar deriva;
   no puede impedir escrituras que pasen por fuera de él. El aislamiento fuerte
   requiere runner/permissions o sandbox OS. Ver gobernanza-ejecucion.md.
 
@@ -238,6 +282,10 @@ Primero comprender, luego congelar:
 - Captura outputs por canal aplicable: protocolo/API/CLI/UI/eventos/archivos/
   estado durable/integraciones, según lo que el sistema realmente exponga.
 - Identifica nondeterminismo y define comparadores explícitos; ver paridad.md.
+- Aserciones del código: clasifícalas en contrato, invariante y test. Las de
+  contrato se congelan como error observable; las de invariante no se quitan ni
+  se refuerzan en un refactor puro. Si el lenguaje permite apagarlas,
+  `ASSERTION_LIVENESS` entra en E(P). Ver `references/aserciones.md`.
 - Registra Q(P): recursos internos relevantes detectados.
 Éxito: C(P) idéntico + Q no peor + E activo sin drift no autorizado.
 
@@ -255,22 +303,64 @@ contrato, nodos AS-IS afectados, segmentos y relaciones, comparador, fingerprint
 rollback de código + recuperación de estado externo cuando aplique. Presenta el plan y espera confirmación.
 
 ### Fase 4 — Ejecución incremental
-Por paso: rehidrata contrato, verifica identidad y scope; registra pre-state (git/hash + E₀ activo), ejecuta el cambio mínimo en worktree autorizado,
+Por paso: rehidrata contrato, verifica identidad y scope con el runner confiable del entorno (para sustituciones acotadas existe `teseo_runner.py`); registra pre-state (git/hash + E₀ activo), ejecuta el cambio mínimo en worktree autorizado,
 corre paridad y smoke test, vuelve a medir E/Q, audita archivos alterados y actualiza changelog/ledger. **Si una
 dimensión activa de E cambia sin autorización, el paso falla aunque los tests
 pasen.** Si C rompe paridad: detén el cambio, diagnostica con Git y revierte exclusivamente las modificaciones atribuibles al paso y autorizadas; nunca uses `reset --hard`/`clean` como recuperación automática. Nunca actualices el golden
 master para hacer verde el cambio.
 
+**Varios agentes en worktrees paralelos:** el runner serializa un ledger
+compartido y excluye a los coordinadores que apuntan al mismo worktree, pero no
+ve el solape entre worktrees ni integra nada. El kernel no se declara:
+`scripts/impact_graph.py` lo deriva de los imports del baseline (módulos a los
+a los que llega (casi) todo punto de entrada, umbral 0,9), y da por rama su criticidad, su span y sus
+trazas. `scripts/integration_order.py` ordena con eso, las restricciones
+declaradas y el acoplamiento detectado, y simula los conflictos. Cada lote pasa
+por la compuerta compilar → aserciones → reanclar. Ver
+`references/concurrencia-y-orden.md`.
+
+**Trazabilidad del proceso y evaluación externa:** cada tarea registra su
+traza (`TRACE-LEDGER.jsonl`, encadenada por hash: spans de fases, sprints,
+pasos, compuertas y veredictos, con métricas objetivas) y mantiene el
+inventario de piezas (`INVENTARIO-PIEZAS.jsonl`: toda pieza existente con
+estado y ubicación — commit, línea del ledger, respaldo, ruta o documento).
+Al cierre de cada sprint, un **EVALUADOR externo y sólo lectura** corrobora la
+evidencia re-derivable y emite veredicto; no aprueba pasos — la seguridad por
+paso ya la imponen los contratos — y no es cuello de botella: la auditoría del
+sprint N corre mientras se trabaja el N+1, y sólo la integración al baseline
+verificado espera su veredicto (`PENDING_VERIFICATION` si se vence
+`verdictDueAt`; nunca se avanza sin veredicto). Quien ejecuta no certifica su
+propio trabajo. Ver `references/evaluacion-y-observabilidad.md` y
+`scripts/process_trace.py`. Toda operación sobre archivos declara pieza y
+ubicación en el momento de hacerse (`OPER`), y todo problema se anota como
+`INCIDENT` clasificado por el catálogo de tipos con su causa y su solución
+aplicada — los tipos recurrentes alimentan la retrospectiva del sprint
+(DMAIC, 5S, Kaizen; `references/cataloga-problemas.md`). La compuerta de cada
+lote puede tener enforcement real con `scripts/gate_runner.py`: sólo el argv
+que el coordinador declaró en el contrato, con locks tomados y el resultado en
+el ledger — nunca un comando descubierto en el repo, nunca un sandbox OS. Si
+hay telemetría del programa con atributos de código, `scripts/telemetry.py`
+importa sus aristas como evidencia de los puntos ciegos del estático y
+selecciona los flujos dorados exactos que debe correr la compuerta
+(`references/telemetria-runtime.md`). La memoria del run — contrato, ledger,
+traza, inventario y el snapshot `RUN-STATE.json` — se valida con
+`scripts/process_trace.py` al rehidratar; el onboarding en proyectos nuevos y
+existentes está en `references/adopcion-y-estado.md`.
+
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,
-incidentes, bugs y decisiones, cobertura VERIFIED/PARTIAL/BLOCKED, segmentación, cambios Git por commit y límites de diagnóstico. Genera `ARQUITECTURA-AS-BUILT.md` con los mismos
+incidentes, bugs y decisiones, cobertura VERIFIED/PARTIAL/BLOCKED, segmentación, cambios Git por commit y límites de diagnóstico. El reporte incorpora los
+veredictos del evaluador por fase y sprint, y el inventario final de piezas
+(estado y ubicación de cada una). Genera `ARQUITECTURA-AS-BUILT.md` con los mismos
 diagramas relevantes del AS-IS y delta explícito. En refactor puro, caminos
 externamente observables se conservan; cambios internos se rastrean
 AS-IS → paso → AS-BUILT.
 
 ## Gating de permisos Git (obligatorio)
 - **READ:** status, log, show, diff, blame, rev-parse, merge-base, reflog show,
-  worktree list; permitido en contexto ya autorizado, con límites de salida.
+  worktree list; permitido en contexto ya autorizado, con límites de salida. Los
+  comandos que pintan un parche llevan `--no-ext-diff --no-textconv`: un diff
+  ejecuta los drivers configurados en el repo analizado.
 - **PREPARE:** worktree add, branch nueva, commit de cambios verificados;
   requiere alcance/plan aprobado y preflight/postflight por runner.
 - **DIAGNOSE:** bisect, cherry-pick -n, restore temporal y pruebas históricas:
@@ -287,6 +377,6 @@ AS-IS → paso → AS-BUILT.
 - Idioma: el del usuario en todo lo generado.
 
 ## Cuándo NO usar esta skill
-- Proyecto desde cero (no hay P que preservar).
+- Proyecto desde cero **como refactor** (no hay P que preservar). La disciplina preventiva sí aplica: contratos, compuerta, traza, inventario, catálogo y evaluador desde el primer commit — `references/adopcion-y-estado.md` §4.
 - Pedidos de features o fixes.
 - Migración deliberada de stack/contrato: requiere otro changeset/protocolo.

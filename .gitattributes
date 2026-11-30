@@ -1,0 +1,3 @@
+# Identical bytes on every platform: MANIFEST.sha256 hashes the working tree,
+# and a CRLF checkout would turn every hash into drift.
+* text=auto eol=lf

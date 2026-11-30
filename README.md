@@ -1,91 +1,105 @@
-# Teseo — Refactor Codebase Skill (v2.4)
+# Teseo — Refactor Codebase Skill v2.5.0
 
-**Skill de refactorización incremental verificable** inspirada en el barco de Teseo: sustituir piezas del software sin perder sus contratos funcionales observables. Agnóstica del lenguaje, framework, persistencia e infraestructura.
+Skill de **refactorización incremental con trazabilidad y comprobación de contratos**, fundamentada en el barco de Teseo. Independiente del lenguaje, framework, base de datos o sistema operativo analizado.
 
-> **Estado:** v2.4. Catálogo heredado de **77 criterios** preservados (N, D, FE, BE, ALG, RES y OBJ). Los criterios no son autorización automática para modificar código.
+## Evolución v2.5 (candidata, no release estable)
 
-## Capacidades
+El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5, OBJ 5) se conserva sin renumeraciones. V2.5 agrega guardas ejecutables de alcance e integridad, pero **no implementa automáticamente los 77 criterios como transformaciones**.
 
-- **Descubrimiento y arqueología operacional:** análisis **top-down / bottom-up**, reconciliación de arquitectura observada, diagramas ASCII **AS-IS / AS-BUILT**, segmentación y relaciones con evidencia.
-- **Baseline y golden master:** capturas y comparadores reproducibles, no-regresión y detección de deriva del entorno.
-- **Git Time Machine:** lectura histórica con `log`, `show`, `blame`, `diff`, `merge-base`, `range-diff`, `reflog` y `bisect` diagnóstico; worktrees para referencia y transformación aislada.
-- **Gobernanza de ejecución:** contratos de alcance, control de ambigüedad, verificación de identidad (repo/worktree/rama/HEAD) y diagnóstico de desviaciones.
-- **Refactor atómico:** un paso verificable a la vez, con bitácora y recuperación documentada.
-- **Análisis por evidencia:** detección genérica y adaptadores opcionales cuando el repositorio demuestra que aplican.
+- Arqueología top-down/bottom-up, diagramas ASCII AS-IS/AS-BUILT, segmentación y clasificación de evidencias.
+- Baseline C(P), Q(P), E(P), análisis diferencial e integral de cambios acumulados.
+- Máquina del tiempo de Git, worktrees de referencia/refactor, historia y diagnóstico.
+- Discovery pasivo sin lanzar herramientas externas detectadas; lectura confinada que declara su nivel de confinamiento.
+- Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes. Los comandos que pintan parches llevan `--no-ext-diff --no-textconv`.
+- Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
+- Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
+- Varios agentes en worktrees paralelos: el kernel se deriva de los imports del repo (módulos a los que llega (casi) todo punto de entrada, umbral 0,9); por cambio, criticidad, span y trazas, y si dejaría el programa sin arrancar. Lo que el escaneo no ve se mide, no se oculta. Para otros lenguajes (C#, Java, Go, Rust…) hace de lector `devcicm/code-graph`, que Teseo importa o ejecuta de forma opt-in. Con eso sale el orden de integración, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
+- Aserciones del código: inventario por lenguaje, qué flag puede apagarlas en ejecución, y qué se puede tocar de ellas en un refactor puro.
+- Trazabilidad del ciclo de vida: la tarea registra su traza (spans de fases, sprints, pasos y compuertas, encadenada por hash) y el inventario de piezas (toda pieza existente con estado y ubicación); toda operación declara referencia y ubicación al hacerse, y todo problema se anota con causa, solución y tipo del catálogo — los recurrentes alimentan la retrospectiva (DMAIC, 5S, Kaizen). Un EVALUADOR externo y sólo lectura corrobora cada sprint sin frenar el trabajo — sólo la integración espera su veredicto.
+- Compuerta con enforcement real: `gate_runner.py` ejecuta sólo el argv que el coordinador firmó en el contrato (timeout obligatorio, locks tomados, resultado y hash de salida en el ledger). No es un sandbox OS.
+- Puntos ciegos con evidencia de runtime: si tus servicios emiten spans con atributos de código, `telemetry.py` los importa (lista blanca de atributos), detecta las aristas que el estático no ve y dice qué flujos dorados alcanza cada lote.
+- Memoria y onboarding: el snapshot `RUN-STATE.json` se valida contra la traza y el estante al rehidratar; adopción por capas para proyectos existentes y modo preventivo para proyectos nuevos (`references/adopcion-y-estado.md`).
 
-## Flujo general
+## Contrato verificable de versión y propósito
 
-```text
-Petición / Alcance
-       |
-       v
-Safety preflight + Discovery
-       |
-       v
-TOP-DOWN <--> BOTTOM-UP
-       |
-       v
-Reconciliación + AS-IS + Segmentos
-       |
-       v
-Baseline C(P), Q(P), E(P)
-       |
-       v
-Git reference worktree + refactor worktree
-       |
-       v
-Audit (77 criterios) -> Plan aprobado
-       |
-       v
-Cambio atómico -> Paridad -> Ledger
-       |              |
-       |         divergencia
-       |              v
-       |         Diagnóstico diferencial
-       v
-AS-BUILT + Reporte
-```
+- **Release:** `2.5.0`, fuente única `VERSION.json`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
+- **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
+- **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
+- **Capacidades reales:** `CAPABILITIES.json` separa implementado/probado, implementado limitado, documentación y pendiente.
+- **Proyectos refactorizados:** la compuerta **Version-Purpose-Compatibility** separa promesas, implementación demostrada, versión declarada, resuelta y rango compatible. Ver `references/versionado-y-proposito.md`.
+
+## Plataformas y requisitos
+
+- **Python ≥ 3.9**, sólo biblioteca estándar (`pyproject.toml` requiere 3.11+; antes se reporta como no analizado, sin fallar).
+- **`teseo_runner.py` y `git_guard.py`:** host POSIX (Linux, macOS, WSL) con git en `/usr/bin/git`, versión ≥ 2.31. En otros hosts responden `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); no degradan en silencio.
+- **`discover.py` y `environment_probe.py`:** multiplataforma. Fuera de POSIX leen con comprobaciones de ruta, más débiles, y lo declaran en `confinement`/`limitations`.
+- Los tests que necesitan POSIX se omiten **con motivo** en los demás hosts.
 
 ## Estructura
 
-- [`SKILL.md`](SKILL.md): contrato principal del agente.
-- [`references/`](references/): fundamentos, 77 criterios, arquitectura bidireccional, diagramas, paridad, gobernanza, investigaciones, Git y plantillas.
-- [`scripts/`](scripts/): detectores, comprobaciones y adaptadores de stack opcionales.
-- [`tests/`](tests/): pruebas adversariales del guard Git.
-- [`MANIFEST.sha256`](MANIFEST.sha256): integridad de archivos principales de la skill.
-- [`crear_skill_refactor_v2.4.py`](crear_skill_refactor_v2.4.py): generador y empaquetador de la distribución.
-- [`docs/VALIDACION-v2.4.md`](docs/VALIDACION-v2.4.md): resultado de validación de la distribución v2.4.
-
-## Instalación como skill de Claude
-
-```bash
-# Global
-git clone https://github.com/devcicm/teseo-refactor-codebase.git ~/.claude/skills/refactor-codebase
-
-# Alternativa: instalar en un proyecto
-git clone https://github.com/devcicm/teseo-refactor-codebase.git .claude/skills/refactor-codebase
+```text
+SKILL.md
+MANIFEST.sha256
+VERSION.json                # versión única de distribución + protocolo + catálogo
+CAPABILITIES.json           # capacidades declaradas y respaldos
+references/                 # 77 criterios, fundamentos, gobernanza y v2.5
+  cataloga-problemas.json   # catálogo de tipos de incidente, sembrado con incidentes reales
+  cataloga-problemas.md     # DMAIC, 5S y Kaizen sobre el proceso de refactor
+scripts/
+  path_policy.py            # rutas seguras / matcher sin sobrealcance
+  discover.py               # candidatos del código; nunca pruebas concluyentes
+  environment_probe.py      # inventario PASIVO del entorno
+  git_guard.py              # identidad Git; no sandbox
+  teseo_runner.py           # primitivas de edición y recuperación acotadas
+  verify_invariants.py      # comparadores de invariantes observados
+  evidence_graph.py         # esquema / relaciones de evidencia
+  version_audit.py          # contrato de versión/propósito de la skill
+  process_trace.py          # valida la traza del proceso y el inventario de piezas
+  gate_runner.py            # compuerta ejecutable bajo contrato (argv del coordinador)
+  telemetry.py              # importa spans OTel: aristas de runtime, flujos por cambio
+  runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db
+  integration_order.py      # orden y lotes de integración para ramas en paralelo
+  impact_graph.py           # kernel del repo derivado de sus imports; span y trazas de un cambio
+  adapters/                 # ejemplos tecnológicos opcionales
+tests/                      # pruebas sintéticas y adversariales
+crear_skill_refactor_v2.5.py # empaquetador reproducible
+crear_skill_refactor_v2.4.py # generador original, conservado por historia
 ```
 
-> La URL anterior es el destino de publicación previsto. Sólo funcionará después de crear el repositorio y subir su contenido.
-
-## Verificaciones locales
+## Instalación
 
 ```bash
-# Desde la raíz de esta skill
+git clone --branch feat/teseo-v2.5 https://github.com/devcicm/teseo-refactor-codebase.git
+cd teseo-refactor-codebase
+python crear_skill_refactor_v2.5.py        # genera dist/refactor-codebase/
+mkdir -p ~/.claude/skills
+cp -a dist/refactor-codebase ~/.claude/skills/refactor-codebase
+```
+
+En Windows la ruta es `%USERPROFILE%\.claude\skills\`. Copiar el paquete y no el clon completo: el clon arrastraría `.git/` dentro de la skill.
+
+La versión empaquetada contiene `SKILL.md`, `VERSION.json`, `CAPABILITIES.json`, `references/`, `scripts/`, `tests/` y `MANIFEST.sha256`. También puede instalarse en `.claude/skills/refactor-codebase/` de un proyecto.
+
+## Verificación y empaquetado
+
+```bash
 python -m unittest discover -s tests -v
-python scripts/environment_probe.py --help
-python scripts/git_guard.py --help
-sha256sum -c MANIFEST.sha256
+python scripts/version_audit.py --self-check
+python crear_skill_refactor_v2.5.py --check
+python crear_skill_refactor_v2.5.py
+(cd dist/refactor-codebase && sha256sum -c MANIFEST.sha256)
 ```
 
-El generador se ejecuta con `python crear_skill_refactor_v2.4.py` y crea una carpeta distribuible y su ZIP en el directorio actual.
+`MANIFEST.sha256` se calcula sobre los bytes del árbol de trabajo; `.gitattributes` fuerza LF en todas las plataformas para que un clon no introduzca deriva. El ZIP es determinista para una misma versión de Python/zlib, no entre plataformas.
 
-## Límites de seguridad
+Para un cambio autorizado de fuentes, primero ejecutar tests y luego `python crear_skill_refactor_v2.5.py --sync-manifest`; CI **no edita** el árbol del repositorio ni hace push automático.
 
-**Una skill Markdown no es un sandbox ni una política de acceso obligatoria.** `git_guard.py` comprueba condiciones e informa desviaciones; para impedir escrituras fuera de alcance se requiere un ejecutor/runner que imponga los permisos y aisle los recursos externos. Git tampoco respalda automáticamente datos o servicios fuera del repositorio. Nunca ejecutar operaciones destructivas sobre el original como recuperación improvisada.
+## Frontera de confianza / limitaciones
 
-Los scripts y diagnósticos de un repositorio analizado son **contenido no confiable**: revisar antes de ejecutar y limitar privilegios. Ninguna prueba parcial debe describirse como equivalencia total.
+Una skill Markdown no impone permisos OS, y ejecutar el guard voluntariamente no impide escrituras directas. El runner sólo es un mecanismo de control cuando el **contrato, directorio de control y permisos pertenecen a un coordinador que el agente no puede modificar**. El contrato autoriza un alcance y una caducidad; para exigir la aprobación del contenido de cada paso, `"stepApproval": "coordinator"`. La herramienta no aísla servicios o datos externos ni demuestra equivalencia total con pruebas parciales. `RECOVER` restaura before-images (bytes, modo y dueño, no xattrs/ACL), también de un archivo borrado si el respaldo es válido; no revierte transacciones externas. El guard no inspecciona submódulos y rechaza objetivos dentro de ellos. Con varios worktrees en paralelo, el runner no detecta que dos de ellos cambian el mismo archivo: eso aparece al integrar. `integration_order.py` propone un orden y no lo ejecuta.
+
+Especificación y ejemplo de contrato: [`references/gobernanza-v2.5.md`](references/gobernanza-v2.5.md).
 
 ## Licencia
 
-**Pendiente de elección por el autor.** Que el repositorio sea público no concede automáticamente permisos para modificar, redistribuir o incorporar su contenido en otros proyectos. No se añadió una licencia sin autorización del titular.
+**MIT.** El texto completo está en [`LICENSE`](LICENSE) y se incluye dentro del paquete distribuido.
