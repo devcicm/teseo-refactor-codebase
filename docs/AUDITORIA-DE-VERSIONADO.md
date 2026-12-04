@@ -135,3 +135,17 @@ Tratamiento, un commit por punto:
 - **Por qué es parche:** solo añade procedimiento documentado; no altera el comportamiento de ningún script.
 - **Promoción:** `2.5.1-rc.1` → revisión → aceptación explícita → `2.5.1` en un cambio posterior con revalidación. Hasta entonces la versión estable es `2.5.0`.
 - **Corrección de empaquetado:** el paquete `2.5.0` no incluía `references/cataloga-problemas.json`, aunque `SKILL.md`, `plantillas.md` y `process_trace.py --catalog` lo usan. El empaquetador incluye ahora `references/*.json`, y `test_package_ships_every_reference_file` comprueba que todo archivo de `references/` viaja en el paquete.
+
+## Hallazgos del piloto greenfield y endurecimiento (2026-12-04)
+
+Al auditar un piloto real en modo greenfield preventivo (`RUN-MVP-001` sobre
+`vaultmini`), aparecieron cinco fricciones y huecos que el validador previo
+devolvía como `VERIFIED`:
+
+| Hallazgo observado en piloto real | Tratamiento implementado | Verificación |
+|---|---|---|
+| `teseo_runner.py` prohibía crear archivos nuevos: 0 `WRITE` en el ledger, todo el código cayó fuera del runner | Operación opt-in `CREATE` en `teseo_runner.py` (requiere `"CREATE"` en `authorizedOperations`), directorios padres confinados (`open_or_create_parent_confined`), escritura exclusiva sin sobrescribir y `RECOVER` que elimina solo si el SHA-256 coincide; `WRITE` sigue prohibiendo archivos nuevos | `test_v25_runner.py` (tests `CREATE`, `RECOVER`, `stepApproval`, `dependsOn`, colisión y symlinks) |
+| Sin CLI para escribir traza, inventario, snapshot ni espejo: el agente improvisó 4 scripts (`make_state.py`, `close_state.py`, `advance_contract.py`, `verify_mirror.py`) | Nuevo CLI oficial `scripts/teseo_state.py` (`init-run`, `event`, `record-verdict`, `upsert-piece`, `update-state`, `advance-contract`, `sync-mirror`); `process_trace.py` permanece estrictamente sólo lectura | `tests/test_v25_state.py` |
+| Auto-certificación del `evaluator` en el mismo script de cierre sin detección | `teseo_state.py event` rechaza `EVAL_VERDICT` y `role=evaluator`; `record-verdict` exige archivo externo fuera de `stateDir`/worktree y fija `verdictSha256`; `process_trace.py --evaluator-dir` corrobora separación y hash (`evaluator_provenance`: `CORROBORATED_EXTERNAL` vs `SELF_DECLARED_IN_TRACE`) | `tests/test_v25_trace.py`, `tests/test_v25_state.py` |
+| Fases 2–5 en inventario/`RUN-STATE` sin spans `PHASE` en la traza y piezas `STEP` sin ledger ni `OPER` devolvían `VERIFIED` | `process_trace.py` cruza fases y mutaciones (`PHASE_NOT_IN_TRACE`, `INVENTORY_PHASE_NOT_IN_TRACE`, `UNTRACED_CODE_MUTATIONS`, `CLOSED_WITH_PENDING`, `CLOSED_WITH_OPEN_SPANS`, `CLOSED_WITHOUT_EVAL_VERDICT`, `CLOSED_WITH_OPEN_PIECES`) | `tests/test_v25_trace.py` + sonda sobre `RUN-MVP-001` (`VERIFIED` → `PARTIAL`) |
+| Partición Windows/WSL con espejo manual sin contrato | `teseo_state.py sync-mirror` con verificación SHA-256 y marca `authoritative: false`; flujo documentado en `references/adopcion-y-estado.md` | `tests/test_v25_state.py` |

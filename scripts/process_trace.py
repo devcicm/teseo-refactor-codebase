@@ -17,13 +17,16 @@ must be on one.
 from __future__ import annotations
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import math
+import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from path_policy import components, Denied
+from path_policy import components, is_link_or_junction, Denied
 from teseo_runner import row_digest  # one canonical form for both chains (D-01)
 
 EVENTS = {'RUN_START', 'SPAN_START', 'SPAN_END', 'GATE_RESULT', 'EVAL_VERDICT', 'REHYDRATE', 'INCIDENT',
@@ -32,12 +35,29 @@ OPERATIONS = {'created', 'edited', 'modified'}
 INCIDENT_STATUSES = {'OPEN', 'MITIGATED', 'CLOSED', 'PREVENTED'}
 RUN_STATE_VERSION = 'teseo-run-state-v1'
 RUN_STATE_STATUS = {'PLANNING', 'EXECUTING', 'PENDING_VERIFICATION', 'BLOCKED', 'CLOSED'}
-TERMINAL_PIECE_STATES = {'VERIFIED', 'RETIRED', 'CONSUMED', 'MERGED'}
+RUN_STATE_TRANSITIONS = {
+    'PLANNING': {'PLANNING', 'EXECUTING', 'BLOCKED'},
+    'EXECUTING': {'EXECUTING', 'PENDING_VERIFICATION', 'BLOCKED', 'CLOSED'},
+    'PENDING_VERIFICATION': {'PENDING_VERIFICATION', 'EXECUTING', 'BLOCKED', 'CLOSED'},
+    'BLOCKED': {'BLOCKED', 'PLANNING', 'EXECUTING', 'PENDING_VERIFICATION'},
+    'CLOSED': set(),  # terminal: a closed run cannot be reopened or mutated
+}
+RUN_MODES = {'brownfield', 'greenfield'}
+TERMINAL_PIECE_STATES = {'VERIFIED', 'RETIRED', 'CONSUMED', 'MERGED', 'RECOVERED', 'ARCHIVED', 'CONSERVED'}
+CLOSED_PIECE_STATES = TERMINAL_PIECE_STATES | {'FINAL', 'NOT_APPLICABLE'}
 SPAN_KINDS = {'RUN', 'PHASE', 'SPRINT', 'STEP', 'GATE', 'EVAL'}
 ROLES = {'executor', 'coordinator', 'evaluator'}
 VERDICTS = {'VERIFIED', 'PARTIAL', 'BLOCKED'}
 PHASE = re.compile(r'^(0[A-G]|[1-5])$')
-INVENTORY_KINDS = {'FINDING', 'SEGMENT', 'STEP', 'BATCH', 'BACKUP', 'WORKTREE', 'ARTIFACT', 'DOC'}
+PHASE_SPAN = re.compile(r'^(?:FASE|PHASE)[-_]?(0[A-G]|[1-5])(?:[-_].+)?$', re.IGNORECASE)
+SHA256_HEX = re.compile(r'^[a-f0-9]{64}$')
+VERDICT_LINE = re.compile(
+    r'^\s*(?:[-*]\s*)?(?:\*\*|`)?(?:estado|veredicto|verdict)(?:\*\*|`)?\s*:\s*(?:\*\*|`)?(VERIFIED|PARTIAL|BLOCKED)(?:\*\*|`)?\b',
+    re.IGNORECASE | re.MULTILINE,
+)
+DISPOSITION_FIELDS = ('what', 'purpose', 'usedFor', 'whyObsolete')
+DISPOSITION_ACTIONS = {'ELIMINAR', 'CONSERVAR', 'ARCHIVAR'}
+INVENTORY_KINDS = {'FINDING', 'SEGMENT', 'STEP', 'BATCH', 'BACKUP', 'WORKTREE', 'ARTIFACT', 'DOC', 'UNUSED'}
 STATES = {
     'FINDING': {'CANDIDATE', 'CONFIRMED', 'NOT_APPLICABLE', 'PLANNED', 'APPLIED', 'VERIFIED', 'RETIRED'},
     'SEGMENT': {'PLANNED', 'APPLIED', 'VERIFIED', 'RETIRED'},
@@ -47,10 +67,72 @@ STATES = {
     'WORKTREE': {'ACTIVE', 'MERGED', 'RETIRED'},
     'ARTIFACT': {'DRAFT', 'FINAL'},
     'DOC': {'DRAFT', 'FINAL'},
+    'UNUSED': {'CANDIDATE', 'CONFIRMED', 'RETIRED', 'ARCHIVED', 'CONSERVED'},
 }
+PIECE_TRANSITIONS = {
+    'FINDING': {
+        'CANDIDATE': {'CANDIDATE', 'CONFIRMED', 'NOT_APPLICABLE'},
+        'CONFIRMED': {'CONFIRMED', 'PLANNED', 'NOT_APPLICABLE', 'RETIRED'},
+        'PLANNED': {'PLANNED', 'APPLIED', 'RETIRED'},
+        'APPLIED': {'APPLIED', 'VERIFIED', 'RETIRED'},
+        'VERIFIED': {'VERIFIED', 'RETIRED'},
+        'NOT_APPLICABLE': set(),
+        'RETIRED': set(),
+    },
+    'SEGMENT': {
+        'PLANNED': {'PLANNED', 'APPLIED', 'RETIRED'},
+        'APPLIED': {'APPLIED', 'VERIFIED', 'RETIRED'},
+        'VERIFIED': {'VERIFIED', 'RETIRED'},
+        'RETIRED': set(),
+    },
+    'STEP': {
+        'PLANNED': {'PLANNED', 'APPLIED', 'VERIFIED'},
+        'APPLIED': {'APPLIED', 'VERIFIED', 'RECOVERED'},
+        'VERIFIED': {'VERIFIED', 'RECOVERED'},
+        'RECOVERED': set(),  # closed: re-applying requires a new stepId
+    },
+    'BATCH': {
+        'PLANNED': {'PLANNED', 'INTEGRATED', 'RED'},
+        'INTEGRATED': {'INTEGRATED', 'VERIFIED', 'RED'},
+        'RED': {'RED', 'PLANNED'},  # a red batch must be replanned, never promoted directly to VERIFIED
+        'VERIFIED': {'VERIFIED'},
+    },
+    'BACKUP': {
+        'HELD': {'HELD', 'CONSUMED'},
+        'CONSUMED': set(),
+    },
+    'WORKTREE': {
+        'ACTIVE': {'ACTIVE', 'MERGED', 'RETIRED'},
+        'MERGED': {'MERGED', 'RETIRED'},
+        'RETIRED': set(),
+    },
+    'ARTIFACT': {
+        'DRAFT': {'DRAFT', 'FINAL'},
+        'FINAL': {'FINAL'},
+    },
+    'DOC': {
+        'DRAFT': {'DRAFT', 'FINAL'},
+        'FINAL': {'FINAL'},
+    },
+    'UNUSED': {
+        'CANDIDATE': {'CANDIDATE', 'CONFIRMED'},
+        'CONFIRMED': {'CONFIRMED', 'RETIRED', 'ARCHIVED', 'CONSERVED'},
+        'RETIRED': set(),
+        'ARCHIVED': set(),
+        'CONSERVED': set(),
+    },
+}
+
+
+def allowed_run_transition(current_status: str, next_status: str) -> bool:
+    return next_status in RUN_STATE_TRANSITIONS.get(current_status, set())
+
+
+def allowed_piece_transition(kind: str, current_state: str, next_state: str) -> bool:
+    return next_state in PIECE_TRANSITIONS.get(kind, {}).get(current_state, set())
 PLACED_STATES = set().union(*STATES.values()) - {'CANDIDATE', 'NOT_APPLICABLE', 'PLANNED', 'DRAFT'}
 EVIDENCE_STATES = {'CONFIRMED', 'APPLIED', 'RECOVERED', 'VERIFIED', 'INTEGRATED', 'RED',
-                   'CONSUMED', 'MERGED', 'RETIRED', 'FINAL'}
+                   'CONSUMED', 'MERGED', 'RETIRED', 'ARCHIVED', 'CONSERVED', 'FINAL'}
 LOCATION_KINDS = {'commit', 'ledger', 'path', 'backup', 'worktree', 'doc'}
 # A piece that asserts something happened must carry the evidence of it.
 EVIDENCE_FOR = {'APPLIED': 'COMMITTED', 'VERIFIED': 'COMMITTED', 'RECOVERED': 'RECOVER'}
@@ -107,14 +189,82 @@ def read_events(path):
     return rows, warnings
 
 
-def validate_trace(rows, catalog=None):
+def _recorded_phases(trace_rows):
+    """Phases explicitly opened by PHASE spans in the trace."""
+    phases = set()
+    for row in trace_rows:
+        if not isinstance(row, dict) or row.get('event') != 'SPAN_START' or row.get('span') != 'PHASE':
+            continue
+        refs = row.get('refs')
+        if isinstance(refs, dict) and isinstance(refs.get('phase'), str) and PHASE.fullmatch(refs['phase']):
+            phases.add(refs['phase'])
+            continue
+        span_id = row.get('spanId')
+        if isinstance(span_id, str):
+            match = PHASE_SPAN.fullmatch(span_id.strip())
+            if match:
+                phases.add(match.group(1).upper())
+    return phases
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _declared_verdict_in_file(raw: bytes) -> str | None:
+    """Extract an explicit verdict declared inside the evaluator artifact, if any."""
+    text = raw.decode('utf-8', errors='replace').strip()
+    if text.startswith('{'):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict) and isinstance(obj.get('verdict'), str):
+                v = obj['verdict'].strip().upper()
+                if v in VERDICTS:
+                    return v
+        except ValueError:
+            pass
+    matches = [m.group(1).upper() for m in VERDICT_LINE.finditer(text)]
+    if len(set(matches)) == 1:
+        return matches[0]
+    return None
+
+
+def _check_evaluator_dir(evaluator_dir, root=None, trace_path=None):
+    """Validate that the evaluator's directory is genuinely separate from worktree and trace."""
+    problems = []
+    ev = Path(evaluator_dir)
+    if is_link_or_junction(ev) or not ev.is_dir():
+        return None, ['EVALUATOR_DIR_INVALID']
+    ev_resolved = ev.resolve()
+    if root is not None:
+        root_resolved = Path(root).resolve()
+        if _overlaps(ev_resolved, root_resolved):
+            problems.append('EVALUATOR_DIR_OVERLAPS_WORKTREE')
+    if trace_path is not None:
+        trace_parent = Path(trace_path).resolve().parent
+        if _overlaps(ev_resolved, trace_parent):
+            problems.append('EVALUATOR_DIR_NOT_SEPARATE')
+    if os.name == 'posix' and (ev_resolved.stat().st_mode & 0o022):
+        problems.append('EVALUATOR_DIR_UNSAFE_PERMISSIONS')
+    return ev_resolved, problems
+
+
+def validate_trace(rows, catalog=None, evaluator_dir=None, root=None, trace_path=None):
     """Chain, roles and span nesting of a process trace."""
     problems, warnings = [], []
+    eval_root = None
+    root_resolved = Path(root).resolve() if root is not None else None
+    trace_parent = Path(trace_path).resolve().parent if trace_path is not None else None
+    if evaluator_dir is not None:
+        eval_root, ev_problems = _check_evaluator_dir(evaluator_dir, root=root, trace_path=trace_path)
+        problems.extend(ev_problems)
     head = None
     started, parents, started_at, ended_at = {}, {}, {}, {}
-    root = None
+    root_id = None
     last_ts = None
     verdicts = []
+    corroborated_verdicts = 0
+    referenced_verdicts = 0
     for index, row in enumerate(rows):
         tag = f'{index}'
         if not isinstance(row, dict):
@@ -150,7 +300,7 @@ def validate_trace(rows, catalog=None):
         trace_id = row.get('traceId')
         if not isinstance(trace_id, str) or not trace_id:
             problems.append(f'{tag}:MISSING_TRACE_ID')
-        elif root is not None and trace_id != root:
+        elif root_id is not None and trace_id != root_id:
             problems.append(f'{tag}:FOREIGN_TRACE_ID')
         metrics = row.get('metrics', {})
         if metrics and (not isinstance(metrics, dict)
@@ -162,14 +312,14 @@ def validate_trace(rows, catalog=None):
                          or any(not isinstance(e, str) or not e for e in evidence)):
             problems.append(f'{tag}:BAD_EVIDENCE')
         span_id = row.get('spanId')
-        if root is None and event != 'RUN_START':
+        if root_id is None and event != 'RUN_START':
             # a story that does not start at its beginning can hide anything before it
             problems.append(f'{tag}:ROOT_NOT_FIRST')
         if event == 'RUN_START':
-            if root is not None:
+            if root_id is not None:
                 problems.append(f'{tag}:SECOND_ROOT')
             else:
-                root = trace_id
+                root_id = trace_id
         elif event == 'SPAN_START':
             kind = row.get('span')
             parent = row.get('parent')
@@ -178,8 +328,10 @@ def validate_trace(rows, catalog=None):
             if not isinstance(span_id, str) or not span_id or span_id in started:
                 problems.append(f'{tag}:BAD_OR_DUPLICATE_SPAN')
                 continue
-            if parent != root and parent not in started:
+            if parent != root_id and parent not in started:
                 problems.append(f'{tag}:ORPHAN_SPAN')
+            elif parent in ended_at:
+                problems.append(f'{tag}:PARENT_ALREADY_CLOSED')
             started[span_id], parents[span_id], started_at[span_id] = moment, parent, moment
         elif event == 'SPAN_END':
             if span_id not in started or span_id in ended_at:
@@ -193,10 +345,52 @@ def validate_trace(rows, catalog=None):
         elif event == 'EVAL_VERDICT':
             if role != 'evaluator':
                 problems.append(f'{tag}:VERDICT_NOT_INDEPENDENT')
-            if row.get('refs', {}).get('verdict') not in VERDICTS:
+            refs = row.get('refs', {}) if isinstance(row.get('refs'), dict) else {}
+            if refs.get('verdict') not in VERDICTS:
                 problems.append(f'{tag}:BAD_VERDICT')
-            elif root is not None:
-                verdicts.append({'span': span_id, 'verdict': row['refs']['verdict'], 'ts': row.get('ts')})
+            else:
+                verdict_file = refs.get('verdictFile')
+                verdict_sha = refs.get('verdictSha256')
+                has_ref = (isinstance(verdict_file, str) and bool(verdict_file)
+                           and isinstance(verdict_sha, str) and bool(SHA256_HEX.fullmatch(verdict_sha)))
+                if has_ref:
+                    try:
+                        components(verdict_file)
+                    except Denied:
+                        problems.append(f'{tag}:BAD_VERDICT_FILE')
+                        has_ref = False
+                if has_ref:
+                    referenced_verdicts += 1
+                if evaluator_dir is not None:
+                    if not has_ref:
+                        problems.append(f'{tag}:EVAL_VERDICT_UNCORROBORATED')
+                    elif eval_root is not None:
+                        parts = components(verdict_file)
+                        cur = eval_root
+                        link_hit = False
+                        for part in parts:
+                            cur = cur / part
+                            if is_link_or_junction(cur):
+                                link_hit = True
+                                break
+                        target_file = cur
+                        if (link_hit or not target_file.is_file()
+                                or not target_file.resolve().is_relative_to(eval_root)
+                                or (root_resolved is not None and target_file.resolve().is_relative_to(root_resolved))
+                                or (trace_parent is not None and target_file.resolve().is_relative_to(trace_parent))):
+                            problems.append(f'{tag}:EVAL_VERDICT_FILE_MISSING')
+                        else:
+                            raw_verdict = target_file.read_bytes()
+                            actual_sha = hashlib.sha256(raw_verdict).hexdigest()
+                            declared = _declared_verdict_in_file(raw_verdict)
+                            if actual_sha != verdict_sha:
+                                problems.append(f'{tag}:EVAL_VERDICT_HASH_MISMATCH')
+                            elif declared is not None and declared != refs['verdict']:
+                                problems.append(f'{tag}:EVAL_VERDICT_CONTENT_MISMATCH')
+                            else:
+                                corroborated_verdicts += 1
+                if root_id is not None:
+                    verdicts.append({'span': span_id, 'verdict': refs['verdict'], 'ts': row.get('ts')})
         elif event == 'GATE_RESULT':
             refs = row.get('refs', {})
             gate_name = refs.get('gate') if isinstance(refs, dict) else None
@@ -211,9 +405,9 @@ def validate_trace(rows, catalog=None):
                 continue
             if refs.get('op') not in OPERATIONS:
                 problems.append(f'{tag}:BAD_OPERATION')
-            if not isinstance(refs.get('pieceId'), str) or not refs['pieceId']:
+            if not isinstance(refs.get('pieceId'), str) or not refs['pieceId'].strip():
                 problems.append(f'{tag}:OPERATION_WITHOUT_PIECE')
-            if not isinstance(refs.get('path'), str) or not refs['path']:
+            if not isinstance(refs.get('path'), str) or not refs['path'].strip():
                 problems.append(f'{tag}:OPERATION_WITHOUT_PATH')
             problem = _location(tag, {'location': refs.get('location')})
             if problem:
@@ -225,20 +419,20 @@ def validate_trace(rows, catalog=None):
             if not isinstance(refs, dict):
                 problems.append(f'{tag}:INCOMPLETE_INCIDENT')
                 continue
-            if not isinstance(refs.get('type'), str) or not refs['type']:
+            if not isinstance(refs.get('type'), str) or not refs['type'].strip():
                 problems.append(f'{tag}:INCIDENT_WITHOUT_TYPE')
             elif catalog is not None and refs['type'] not in catalog:
                 problems.append(f"{tag}:TYPE_NOT_IN_CATALOG:{refs['type']}")
-            if not isinstance(refs.get('problem'), str) or not refs['problem']:
+            if not isinstance(refs.get('problem'), str) or not refs['problem'].strip():
                 problems.append(f'{tag}:INCIDENT_WITHOUT_PROBLEM')
             status = refs.get('status')
             if status not in INCIDENT_STATUSES:
                 problems.append(f'{tag}:BAD_INCIDENT_STATUS')
-            if status != 'OPEN' and (not isinstance(refs.get('solution'), str) or not refs['solution']):
+            if status != 'OPEN' and (not isinstance(refs.get('solution'), str) or not refs['solution'].strip()):
                 problems.append(f'{tag}:INCIDENT_WITHOUT_SOLUTION')
-            if status in ('CLOSED', 'PREVENTED') and (not isinstance(refs.get('cause'), str) or not refs['cause']):
+            if status in ('CLOSED', 'PREVENTED') and (not isinstance(refs.get('cause'), str) or not refs['cause'].strip()):
                 problems.append(f'{tag}:INCIDENT_WITHOUT_CAUSE')
-    if root is None:
+    if root_id is None:
         warnings.append('NO_ROOT')
         foreign_ids = {r.get('traceId') for r in rows if isinstance(r, dict)}
         if len(foreign_ids) > 1:
@@ -259,9 +453,18 @@ def validate_trace(rows, catalog=None):
     for incident in incidents:
         by_type[incident['type']] = by_type.get(incident['type'], 0) + 1
     recurring = sorted(t for t, n in by_type.items() if n >= 2)
+    if not verdicts:
+        provenance = 'NONE'
+    elif evaluator_dir is not None and corroborated_verdicts == len(verdicts):
+        provenance = 'CORROBORATED_EXTERNAL'
+    elif referenced_verdicts == len(verdicts):
+        provenance = 'HASH_REFERENCED'
+    else:
+        provenance = 'SELF_DECLARED_IN_TRACE'
     return {'status': 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED',
             'events': len(rows), 'spans': by_kind, 'durations_seconds': durations,
-            'verdicts': verdicts, 'spans_open': still_open,
+            'verdicts': verdicts, 'evaluator_provenance': provenance,
+            'spans_open': still_open,
             'incidents': {'total': len(incidents), 'by_type': by_type,
                           'recurring_types': recurring, 'open': sum(1 for i in incidents if i['status'] == 'OPEN')},
             'problems': problems, 'warnings': warnings}
@@ -299,10 +502,30 @@ def _location(index, row):
     return None
 
 
-def validate_inventory(rows, ledger=None, root=None):
+def _validate_disposition(tag, disposition):
+    """Validate mandatory metadata for unused/obsolete files in the manifest.
+
+    Requires: what (que es), purpose (para que sirve), usedFor (para que se
+    utilizo), whyObsolete (por que quedo desactualizado), and action
+    (ELIMINAR | CONSERVAR | ARCHIVAR).
+    """
+    problems = []
+    if not isinstance(disposition, dict):
+        return [f'{tag}:MISSING_DISPOSITION']
+    for field in DISPOSITION_FIELDS:
+        val = disposition.get(field)
+        if not isinstance(val, str) or not val.strip():
+            problems.append(f'{tag}:BAD_DISPOSITION_{field.upper()}')
+    action = disposition.get('action')
+    if action not in DISPOSITION_ACTIONS:
+        problems.append(f'{tag}:BAD_DISPOSITION_ACTION')
+    return problems
+
+
+def validate_inventory(rows, ledger=None, root=None, trace_rows=None):
     """Every piece: a known kind and state, evidence where it asserts something,
     and a shelf slot once it exists. Optional cross-checks against the mutation
-    ledger and a checkout."""
+    ledger, checkout and process trace."""
     problems, warnings = [], []
     ledger_rows = None
     if ledger is not None:
@@ -318,6 +541,10 @@ def validate_inventory(rows, ledger=None, root=None):
                 raise ContractError('LEDGER_UNREADABLE')
             ledger_rows.append(row)
     seen = set()
+    placed_phases = set()
+    placed_steps = []
+    unused_by_action = {}
+    unused_total = 0
     for index, row in enumerate(rows):
         tag = f'{index}'
         if not isinstance(row, dict):
@@ -345,12 +572,26 @@ def validate_inventory(rows, ledger=None, root=None):
             problems.append(f'{tag}:BAD_EVIDENCE')
         if state in EVIDENCE_STATES and (not isinstance(evidence, list) or not evidence):
             problems.append(f'{tag}:EVIDENCE_REQUIRED')
+        if kind == 'UNUSED':
+            unused_total += 1
+            if state != 'CANDIDATE' or 'disposition' in row:
+                disp_problems = _validate_disposition(tag, row.get('disposition'))
+                problems.extend(disp_problems)
+                if not disp_problems:
+                    act = row['disposition']['action']
+                    unused_by_action[act] = unused_by_action.get(act, 0) + 1
+        elif 'disposition' in row and row['disposition'] is not None:
+            problems.extend(_validate_disposition(tag, row['disposition']))
         if state in PLACED_STATES:
+            if isinstance(phase, str) and PHASE.fullmatch(phase):
+                placed_phases.add(phase)
             problem = _location(index, row)
             if problem:
                 problems.append(problem)
                 continue
             kind_of, ref = row['location']['kind'], row['location']['ref']
+            if kind == 'STEP':
+                placed_steps.append((piece, kind_of))
             if ledger_rows is not None and kind_of == 'ledger':
                 if ref > len(ledger_rows):
                     problems.append(f'{tag}:LEDGER_LINE_MISSING')
@@ -368,9 +609,39 @@ def validate_inventory(rows, ledger=None, root=None):
             problem = _location(index, row)
             if problem:
                 problems.append(problem)
+    if trace_rows is not None:
+        recorded_phases = _recorded_phases(trace_rows)
+        if placed_phases:
+            missing_phases = sorted(placed_phases - recorded_phases)
+            if missing_phases:
+                warnings.append('INVENTORY_PHASE_NOT_IN_TRACE:' + ','.join(missing_phases))
+        oper_pieces = {
+            r.get('refs', {}).get('pieceId') for r in trace_rows
+            if isinstance(r, dict) and r.get('event') == 'OPER' and isinstance(r.get('refs'), dict)
+        }
+        step_spans = {
+            r.get('spanId') for r in trace_rows
+            if isinstance(r, dict) and r.get('event') == 'SPAN_START' and r.get('span') == 'STEP'
+        }
+        ledger_steps = set()
+        if ledger_rows is not None:
+            for r in ledger_rows:
+                if r.get('op') in ('COMMITTED', 'RECOVER') and isinstance(r.get('stepId'), str):
+                    ledger_steps.add(r['stepId'])
+        untraced = []
+        for piece_id, loc_kind in placed_steps:
+            tail = piece_id.rsplit('/', 1)[-1]
+            in_ledger = loc_kind == 'ledger' or piece_id in ledger_steps or tail in ledger_steps
+            if not (in_ledger or piece_id in oper_pieces or piece_id in step_spans or tail in step_spans):
+                untraced.append(piece_id)
+        if untraced:
+            warnings.append('UNTRACED_CODE_MUTATIONS:' + ','.join(sorted(untraced)[:5]))
     problems.sort()
-    return {'status': 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED',
-            'pieces': len(rows), 'problems': problems, 'warnings': warnings}
+    summary = {'status': 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED',
+               'pieces': len(rows), 'problems': problems, 'warnings': warnings}
+    if unused_total:
+        summary['unused_manifest'] = {'total': unused_total, 'by_action': dict(sorted(unused_by_action.items()))}
+    return summary
 
 
 def load_catalog(path):
@@ -419,6 +690,8 @@ def validate_run_state(state, inventory_rows=None, trace_rows=None):
     status = state.get('status')
     if status not in RUN_STATE_STATUS:
         problems.append('BAD_STATUS')
+    if 'mode' in state and state['mode'] not in RUN_MODES:
+        problems.append('BAD_MODE')
     for field in ('baselineCommit', 'lastVerifiedCommit'):
         ref = state.get(field)
         if not isinstance(ref, str) or not re.fullmatch(r'[a-f0-9]{40,64}', ref):
@@ -453,6 +726,46 @@ def validate_run_state(state, inventory_rows=None, trace_rows=None):
         foreign = {r.get('traceId') for r in trace_rows if isinstance(r, dict) and r.get('traceId')}
         if foreign and (len(foreign) > 1 or foreign != {run_id}):
             problems.append('TRACE_RUN_ID_MISMATCH')
+        recorded_phases = _recorded_phases(trace_rows)
+        phase_val = state.get('phase')
+        if status != 'PLANNING' and isinstance(phase_val, str) and PHASE.fullmatch(phase_val) and phase_val not in recorded_phases:
+            warnings.append(f'PHASE_NOT_IN_TRACE:{phase_val}')
+    if status == 'CLOSED':
+        if pending:
+            problems.append('CLOSED_WITH_PENDING')
+        if inventory_rows is not None:
+            open_pieces = []
+            for row in inventory_rows:
+                if not isinstance(row, dict) or not isinstance(row.get('pieceId'), str):
+                    continue
+                k, st = row.get('kind'), row.get('state')
+                if k == 'BATCH' and st == 'RED':
+                    problems.append('CLOSED_WITH_RED_BATCH')
+                elif k == 'WORKTREE' and st == 'ACTIVE':
+                    problems.append('CLOSED_WITH_ACTIVE_WORKTREE')
+                elif k == 'BACKUP' and st == 'HELD':
+                    continue  # unconsumed backups legitimately stay held after a clean run
+                elif st not in CLOSED_PIECE_STATES:
+                    open_pieces.append(row['pieceId'])
+            if open_pieces:
+                warnings.append('CLOSED_WITH_OPEN_PIECES:' + ','.join(sorted(open_pieces)[:5]))
+        if trace_rows is not None:
+            trace_summary = validate_trace(trace_rows)
+            if trace_summary['problems']:
+                problems.append('CLOSED_WITH_TRACE_PROBLEMS')
+            if trace_summary['spans_open']:
+                problems.append('CLOSED_WITH_OPEN_SPANS')
+            if not trace_summary['verdicts']:
+                problems.append('CLOSED_WITHOUT_EVAL_VERDICT')
+            else:
+                last_verdict = trace_summary['verdicts'][-1]['verdict']
+                if last_verdict == 'BLOCKED':
+                    problems.append('CLOSED_WITH_BLOCKED_VERDICT')
+                declared_verdict = state.get('verdict')
+                if declared_verdict is not None and declared_verdict != last_verdict:
+                    problems.append('CLOSED_VERDICT_MISMATCH')
+            if trace_summary['incidents']['open'] > 0:
+                warnings.append(f"CLOSED_WITH_OPEN_INCIDENTS:{trace_summary['incidents']['open']}")
     if status == 'PENDING_VERIFICATION' and not state.get('verdictDueAt'):
         warnings.append('PENDING_WITHOUT_DEADLINE')
     problems.sort()
@@ -469,6 +782,7 @@ def main():
     ap.add_argument('--root', help='checkout to verify path locations against')
     ap.add_argument('--catalog', help='incident type catalog (cataloga-problemas.json): INCIDENT types must be declared here')
     ap.add_argument('--run-state', help='RUN-STATE.json: the where-am-I snapshot, cross-checked with --inventory and --trace')
+    ap.add_argument('--evaluator-dir', help='external read-only evaluator directory to corroborate EVAL_VERDICT file hashes')
     a = ap.parse_args()
     if not a.trace and not a.inventory and not a.run_state:
         ap.error('specify --trace and/or --inventory and/or --run-state')
@@ -479,13 +793,18 @@ def main():
         trace_rows = inventory_rows = None
         if a.trace:
             trace_rows, trace_warnings = read_events(a.trace)
-            result['trace'] = validate_trace(trace_rows, catalog)
+            result['trace'] = validate_trace(trace_rows, catalog, evaluator_dir=a.evaluator_dir,
+                                             root=a.root, trace_path=a.trace)
             result['trace']['warnings'] += trace_warnings
+            if trace_warnings and result['trace']['status'] == 'VERIFIED':
+                result['trace']['status'] = 'PARTIAL'
             statuses.append(result['trace']['status'])
         if a.inventory:
             inventory_rows, warnings = read_events(a.inventory)
-            result['inventory'] = validate_inventory(inventory_rows, a.ledger, a.root)
+            result['inventory'] = validate_inventory(inventory_rows, a.ledger, a.root, trace_rows=trace_rows)
             result['inventory']['warnings'] += warnings
+            if warnings and result['inventory']['status'] == 'VERIFIED':
+                result['inventory']['status'] = 'PARTIAL'
             statuses.append(result['inventory']['status'])
         if a.run_state:
             result['run_state'] = validate_run_state(load_run_state(a.run_state), inventory_rows, trace_rows)

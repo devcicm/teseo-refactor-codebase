@@ -129,8 +129,11 @@ def inventory_project(root):
         if p.name=='package.json':
             try:
                 o=_load_json(p)
-                entry['declared_version']=o.get('version')
-                entry['engine_constraints']=o.get('engines',{})
+                if not isinstance(o,dict):
+                    entry['parse_status']='UNVERIFIED'
+                else:
+                    entry['declared_version']=o.get('version')
+                    entry['engine_constraints']=o.get('engines',{}) if isinstance(o.get('engines'),dict) else {}
             except (ValueError,OSError):entry['parse_status']='UNVERIFIED'
         elif p.name=='pyproject.toml':
             try:
@@ -140,8 +143,12 @@ def inventory_project(root):
             else:
                 try:
                     o=tomllib.loads(p.read_text(encoding='utf-8'))
-                    entry['declared_version']=o.get('project',{}).get('version')
-                    entry['python_constraint']=o.get('project',{}).get('requires-python')
+                    proj=o.get('project') if isinstance(o,dict) else None
+                    if not isinstance(proj,dict):
+                        entry['parse_status']='UNVERIFIED'
+                    else:
+                        entry['declared_version']=proj.get('version')
+                        entry['python_constraint']=proj.get('requires-python')
                 except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
         items.append(entry)
     return {'root':str(root),'source':'STATIC_MANIFEST_EVIDENCE',
@@ -160,7 +167,11 @@ def main():
         errors=audit_self();print(json.dumps({'result':'PASS' if not errors else 'FAIL','errors':errors},indent=2))
         if errors:return 2
     if a.project:
-        print(json.dumps(inventory_project(a.project),ensure_ascii=False,indent=2))
+        try:
+            print(json.dumps(inventory_project(a.project),ensure_ascii=False,indent=2))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({'status':'BLOCKED','reason':str(exc)},ensure_ascii=False),file=sys.stderr)
+            return 2
     if not a.self_check and a.project is None:
         ap.error('specify --self-check or --project PATH')
     return 0

@@ -1,0 +1,1013 @@
+#!/usr/bin/env python3
+"""Teseo v2.5: validated state, trace, inventory and contract manager.
+
+Companion writer to the read-only validator scripts/process_trace.py.
+Every mutation validates the resulting record against process_trace before
+touching disk, chains TRACE-LEDGER.jsonl with the canonical row_digest, and
+uses real UTC timestamps. Separation of duties is preserved: generic event
+recording rejects role='evaluator' and EVAL_VERDICT; verdicts must go through
+record-verdict referencing an external evaluator file outside stateDir and
+the worktree.
+
+Not an OS sandbox: trust still depends on keeping stateDir and evaluatorDir
+controlled by separate principals outside the editable worktree. On non-POSIX
+hosts (Windows), POSIX flock/chmod confinement is unavailable and declared in
+every output under 'confinement'.
+"""
+from __future__ import annotations
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_guard import identity as git_identity, TRUSTED_GIT, Blocked as GuardBlocked  # noqa: E402
+from path_policy import is_link_or_junction, CONFINEMENT  # noqa: E402
+import process_trace as pt  # noqa: E402
+from teseo_runner import (row_digest, read_ledger, acquire_lock, utc, Blocked)  # noqa: E402
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+COMMIT_HEX = re.compile(r'^[a-f0-9]{40,64}$')
+WIN_DRIVE = re.compile(r'^[A-Za-z]:[\\/]')
+WSL_MOUNT = re.compile(r'^/mnt/[a-zA-Z]/')
+MODES = {'brownfield', 'greenfield'}
+WRITABLE_EVENTS = ('SPAN_START', 'SPAN_END', 'GATE_RESULT', 'REHYDRATE', 'INCIDENT', 'OPER')
+WRITABLE_ROLES = ('coordinator', 'executor')
+DEFAULT_CATALOG = Path(__file__).resolve().parents[1] / 'references' / 'cataloga-problemas.json'
+MIRROR_FIXED = (
+    'RUN-CONTRACT.json',
+    'RUN-STATE.json',
+    'TRACE-LEDGER.jsonl',
+    'INVENTARIO-PIEZAS.jsonl',
+    'ledger.jsonl',
+    'DISCOVER.json',
+    'ENVIRONMENT.json',
+)
+STATE_CONFINEMENT = 'POSIX_LOCK_DIRFD' if (os.name == 'posix' and fcntl is not None) else CONFINEMENT
+DEFAULT_BRIEF_MAX_BYTES = 8192
+MIN_BRIEF_BYTES = 512
+MAX_BRIEF_BYTES = 65536
+
+
+class StateError(ValueError):
+    pass
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _encode_jsonl_row(row: dict) -> bytes:
+    return (json.dumps(row, sort_keys=True, separators=(',', ':'),
+                       ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _check_host_path(raw: str, label: str) -> Path:
+    """Validate that a path belongs to the active OS and is absolute (no cross-OS spoofing)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise StateError(f'INVALID_{label}')
+    if os.name == 'nt' and (WSL_MOUNT.match(raw) or raw.startswith('/')):
+        raise StateError(f'CROSS_OS_PATH_{label}')
+    if os.name == 'posix' and (WIN_DRIVE.match(raw) or '\\' in raw):
+        raise StateError(f'CROSS_OS_PATH_{label}')
+    p = Path(raw)
+    if not p.is_absolute():
+        raise StateError(f'NON_ABSOLUTE_{label}')
+    return p.resolve()
+
+
+def _check_dir(path: Path, label: str = 'STATE_DIR') -> Path:
+    if is_link_or_junction(path):
+        raise StateError(f'{label}_SYMLINK')
+    if not path.is_dir():
+        raise StateError(f'{label}_MISSING')
+    resolved = path.resolve()
+    if os.name == 'posix' and (resolved.stat().st_mode & 0o022):
+        raise StateError(f'{label}_UNSAFE_PERMISSIONS')
+    return resolved
+
+
+def _write_bytes_atomic(target: Path, data: bytes, mode: int = 0o600) -> None:
+    if is_link_or_junction(target):
+        raise StateError(f'TARGET_SYMLINK:{target.name}')
+    parent = target.parent
+    tmp = parent / ('.teseo-state-' + secrets.token_hex(12))
+    try:
+        if os.name == 'posix':
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+            with os.fdopen(fd, 'wb', closefd=True) as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+                os.fchmod(handle.fileno(), mode)
+        else:
+            with open(tmp, 'wb') as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _append_bytes(target: Path, data: bytes, mode: int = 0o600) -> None:
+    if is_link_or_junction(target):
+        raise StateError(f'TARGET_SYMLINK:{target.name}')
+    if os.name == 'posix':
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, mode)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    else:
+        with open(target, 'ab') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+@contextmanager
+def _state_lock(state_dir: Path):
+    if os.name != 'posix' or fcntl is None:
+        yield
+        return
+    lock_path = state_dir / 'state.lock'
+    if is_link_or_junction(lock_path):
+        raise StateError('STATE_LOCK_SYMLINK')
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _next_timestamp(existing_rows: list[dict]) -> str:
+    now = _utc_now()
+    if existing_rows:
+        last_ts = pt._timestamp(existing_rows[-1]['ts'])
+        if now < last_ts:
+            now = last_ts
+    return now.isoformat()
+
+
+def _load_existing_trace(state_dir: Path) -> tuple[Path, list[dict], str, str | None]:
+    trace_path = state_dir / 'TRACE-LEDGER.jsonl'
+    if is_link_or_junction(trace_path) or not trace_path.is_file():
+        raise StateError('TRACE_MISSING')
+    rows, warnings = pt.read_events(trace_path)
+    if warnings:
+        raise StateError('TRACE_HAS_WARNINGS:' + ','.join(warnings))
+    if not rows:
+        raise StateError('TRACE_EMPTY')
+    existing = pt.validate_trace(rows)
+    if existing['status'] == 'BLOCKED':
+        raise StateError('EXISTING_TRACE_BLOCKED:' + ';'.join(existing['problems']))
+    trace_id = rows[0].get('traceId')
+    head = rows[-1].get('hash')
+    if not isinstance(trace_id, str) or not trace_id or not isinstance(head, str):
+        raise StateError('TRACE_ROOT_INVALID')
+    return trace_path, rows, trace_id, head
+
+
+def _known_worktree(state_dir: Path) -> Path | None:
+    rs_path = state_dir / 'RUN-STATE.json'
+    if rs_path.is_file() and not is_link_or_junction(rs_path):
+        try:
+            rs = pt.load_run_state(rs_path)
+            wt = rs.get('worktree')
+            if isinstance(wt, str) and wt.strip():
+                return _check_host_path(wt, 'WORKTREE')
+        except (StateError, ValueError, OSError):
+            raise
+    c_path = state_dir / 'RUN-CONTRACT.json'
+    if c_path.is_file() and not is_link_or_junction(c_path):
+        try:
+            c = json.loads(c_path.read_text(encoding='utf-8'))
+            wt = c.get('repository', {}).get('refactorWorktree') if isinstance(c, dict) else None
+            if isinstance(wt, str) and wt.strip():
+                return _check_host_path(wt, 'WORKTREE')
+        except (StateError, ValueError, OSError):
+            raise
+    return None
+
+
+def init_run(state_dir: Path, run_id: str, worktree: str, baseline: str,
+             phase: str = '0G', mode: str = 'brownfield',
+             last_verified: str | None = None, status: str = 'PLANNING') -> dict:
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise StateError('INVALID_RUN_ID')
+    if mode not in MODES:
+        raise StateError('INVALID_MODE')
+    wt_resolved = _check_host_path(worktree, 'WORKTREE')
+    if not wt_resolved.is_dir():
+        raise StateError('WORKTREE_MISSING')
+    if not isinstance(baseline, str) or not COMMIT_HEX.fullmatch(baseline):
+        raise StateError('INVALID_BASELINE_COMMIT')
+    verified = last_verified or baseline
+    if not isinstance(verified, str) or not COMMIT_HEX.fullmatch(verified):
+        raise StateError('INVALID_LAST_VERIFIED_COMMIT')
+    state = _check_dir(state_dir)
+    if _overlaps(state, wt_resolved):
+        raise StateError('STATE_OVERLAPS_WORKTREE')
+    with _state_lock(state):
+        trace_path = state / 'TRACE-LEDGER.jsonl'
+        if trace_path.exists() and trace_path.stat().st_size > 0:
+            raise StateError('RUN_ALREADY_INITIALIZED')
+        ts = _utc_now().isoformat()
+        root_row = {
+            'ts': ts,
+            'traceId': run_id,
+            'spanId': run_id,
+            'event': 'RUN_START',
+            'span': 'RUN',
+            'role': 'coordinator',
+            'prev': None,
+        }
+        root_row['hash'] = row_digest(root_row)
+        check_trace = pt.validate_trace([root_row])
+        if check_trace['status'] == 'BLOCKED':
+            raise StateError('INVALID_ROOT_EVENT:' + ';'.join(check_trace['problems']))
+        run_state = {
+            'version': pt.RUN_STATE_VERSION,
+            'runId': run_id,
+            'mode': mode,
+            'phase': phase,
+            'status': status,
+            'baselineCommit': baseline,
+            'lastVerifiedCommit': verified,
+            'worktree': str(wt_resolved),
+            'updatedAt': ts,
+            'pending': [],
+        }
+        check_state = pt.validate_run_state(run_state, inventory_rows=[], trace_rows=[root_row])
+        if check_state['status'] == 'BLOCKED':
+            raise StateError('INVALID_RUN_STATE:' + ';'.join(check_state['problems']))
+        _write_bytes_atomic(trace_path, _encode_jsonl_row(root_row))
+        inv_path = state / 'INVENTARIO-PIEZAS.jsonl'
+        if not inv_path.exists():
+            _write_bytes_atomic(inv_path, b'')
+        _write_bytes_atomic(
+            state / 'RUN-STATE.json',
+            (json.dumps(run_state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+        )
+        return {
+            'status': 'INITIALIZED',
+            'runId': run_id,
+            'mode': mode,
+            'stateDir': str(state),
+            'traceHead': root_row['hash'],
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def record_event(state_dir: Path, event: str, span_id: str, role: str,
+                 span: str | None = None, parent: str | None = None,
+                 refs: dict | None = None, metrics: dict | None = None,
+                 evidence: list[str] | None = None,
+                 catalog_path: Path | None = None) -> dict:
+    if event == 'EVAL_VERDICT' or role == 'evaluator':
+        raise StateError('USE_RECORD_VERDICT_FOR_EVALUATOR')
+    if event not in WRITABLE_EVENTS:
+        raise StateError(f'UNSUPPORTED_EVENT:{event}')
+    if role not in WRITABLE_ROLES:
+        raise StateError(f'UNSUPPORTED_ROLE:{role}')
+    if not isinstance(span_id, str) or not span_id.strip():
+        raise StateError('MISSING_SPAN_ID')
+    if catalog_path is None and event == 'INCIDENT' and DEFAULT_CATALOG.is_file():
+        catalog_path = DEFAULT_CATALOG
+    catalog = pt.load_catalog(catalog_path) if catalog_path else None
+    state = _check_dir(state_dir)
+    with _state_lock(state):
+        trace_path, rows, trace_id, head = _load_existing_trace(state)
+        row = {
+            'ts': _next_timestamp(rows),
+            'traceId': trace_id,
+            'spanId': span_id,
+            'event': event,
+            'role': role,
+            'prev': head,
+        }
+        if span is not None:
+            row['span'] = span
+        if parent is not None:
+            row['parent'] = parent
+        if refs is not None:
+            row['refs'] = refs
+        if metrics is not None:
+            row['metrics'] = metrics
+        if evidence:
+            row['evidence'] = evidence
+        row['hash'] = row_digest(row)
+        validation = pt.validate_trace(rows + [row], catalog=catalog)
+        if validation['status'] == 'BLOCKED':
+            raise StateError('INVALID_TRACE_EVENT:' + ';'.join(validation['problems']))
+        _append_bytes(trace_path, _encode_jsonl_row(row))
+        return {
+            'status': 'RECORDED',
+            'event': event,
+            'spanId': span_id,
+            'traceHead': row['hash'],
+            'events': len(rows) + 1,
+            'warnings': validation['warnings'],
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def record_verdict(state_dir: Path, span_id: str, verdict: str, verdict_file: Path,
+                   phase: str | None = None, parent: str | None = None,
+                   worktree: str | None = None, evaluator_dir: Path | None = None,
+                   evidence: list[str] | None = None) -> dict:
+    if verdict not in pt.VERDICTS:
+        raise StateError(f'BAD_VERDICT:{verdict}')
+    if not isinstance(span_id, str) or not span_id.strip():
+        raise StateError('MISSING_SPAN_ID')
+    state = _check_dir(state_dir)
+    # Always resolve the run's authoritative worktree from RUN-STATE.json so
+    # omitting --worktree cannot allow forging a verdict file inside the repo.
+    rs_wt = _known_worktree(state)
+    if worktree is not None:
+        wt_resolved = _check_host_path(worktree, 'WORKTREE')
+        if rs_wt is not None and wt_resolved != rs_wt:
+            raise StateError('WORKTREE_MISMATCH')
+    else:
+        if rs_wt is None:
+            raise StateError('WORKTREE_REQUIRED')
+        wt_resolved = rs_wt
+    vf = Path(verdict_file)
+    if is_link_or_junction(vf) or not vf.is_file():
+        raise StateError('VERDICT_FILE_INVALID')
+    vf_resolved = vf.resolve()
+    if evaluator_dir is not None:
+        eval_dir = _check_dir(Path(evaluator_dir), label='EVALUATOR_DIR')
+        if not vf_resolved.is_relative_to(eval_dir):
+            raise StateError('VERDICT_FILE_OUTSIDE_EVALUATOR_DIR')
+        verdict_rel = vf_resolved.relative_to(eval_dir).as_posix()
+    else:
+        eval_dir = _check_dir(vf_resolved.parent, label='EVALUATOR_DIR')
+        verdict_rel = vf_resolved.name
+    if _overlaps(eval_dir, state) or vf_resolved.is_relative_to(state):
+        raise StateError('VERDICT_FILE_OVERLAPS_STATE_DIR')
+    if _overlaps(eval_dir, wt_resolved) or vf_resolved.is_relative_to(wt_resolved):
+        raise StateError('VERDICT_FILE_OVERLAPS_WORKTREE')
+    raw_verdict = vf_resolved.read_bytes()
+    declared = pt._declared_verdict_in_file(raw_verdict)
+    if declared is not None and declared != verdict:
+        raise StateError('EVAL_VERDICT_CONTENT_MISMATCH')
+    digest = hashlib.sha256(raw_verdict).hexdigest()
+    refs: dict = {
+        'verdict': verdict,
+        'verdictFile': verdict_rel,
+        'verdictSha256': digest,
+    }
+    if phase is not None:
+        if not pt.PHASE.fullmatch(phase):
+            raise StateError('BAD_PHASE')
+        refs['phase'] = phase
+    with _state_lock(state):
+        trace_path, rows, trace_id, head = _load_existing_trace(state)
+        row = {
+            'ts': _next_timestamp(rows),
+            'traceId': trace_id,
+            'spanId': span_id,
+            'event': 'EVAL_VERDICT',
+            'role': 'evaluator',
+            'refs': refs,
+            'prev': head,
+        }
+        if parent is not None:
+            row['parent'] = parent
+        if evidence:
+            row['evidence'] = evidence
+        row['hash'] = row_digest(row)
+        validation = pt.validate_trace(
+            rows + [row],
+            evaluator_dir=eval_dir,
+            root=wt_resolved,
+            trace_path=trace_path,
+        )
+        if validation['status'] == 'BLOCKED':
+            raise StateError('INVALID_VERDICT:' + ';'.join(validation['problems']))
+        _append_bytes(trace_path, _encode_jsonl_row(row))
+        return {
+            'status': 'VERDICT_RECORDED',
+            'spanId': span_id,
+            'verdict': verdict,
+            'verdictFile': verdict_rel,
+            'verdictSha256': digest,
+            'evaluator_provenance': validation['evaluator_provenance'],
+            'traceHead': row['hash'],
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def upsert_piece(state_dir: Path, piece_id: str, kind: str, piece_state: str, phase: str,
+                 location_kind: str | None = None, location_ref: str | None = None,
+                 evidence: list[str] | None = None, disposition: dict | None = None,
+                 ledger: Path | None = None, root: Path | None = None) -> dict:
+    state = _check_dir(state_dir)
+    piece: dict = {
+        'pieceId': piece_id,
+        'kind': kind,
+        'state': piece_state,
+        'phase': phase,
+    }
+    if location_kind is not None or location_ref is not None:
+        if not location_kind or location_ref is None:
+            raise StateError('INCOMPLETE_LOCATION')
+        ref_val: object = location_ref
+        if location_kind == 'ledger':
+            try:
+                ref_val = int(location_ref)
+            except ValueError as exc:
+                raise StateError('BAD_LEDGER_REF') from exc
+        piece['location'] = {'kind': location_kind, 'ref': ref_val}
+    if evidence:
+        piece['evidence'] = evidence
+    if disposition is not None:
+        piece['disposition'] = disposition
+    with _state_lock(state):
+        inv_path = state / 'INVENTARIO-PIEZAS.jsonl'
+        rows: list[dict] = []
+        if inv_path.exists() or is_link_or_junction(inv_path):
+            if is_link_or_junction(inv_path):
+                raise StateError('INVENTORY_SYMLINK')
+            rows, inv_warnings = pt.read_events(inv_path)
+            if inv_warnings:
+                raise StateError('INVENTORY_HAS_WARNINGS:' + ','.join(inv_warnings))
+        replaced = False
+        updated = []
+        for existing in rows:
+            if isinstance(existing, dict) and existing.get('pieceId') == piece_id:
+                old_kind = existing.get('kind')
+                old_state = existing.get('state')
+                if old_kind != kind:
+                    raise StateError(f'PIECE_KIND_IMMUTABLE:{old_kind}->{kind}')
+                if isinstance(old_state, str) and not pt.allowed_piece_transition(kind, old_state, piece_state):
+                    raise StateError(f'INVALID_PIECE_TRANSITION:{kind}:{old_state}->{piece_state}')
+                updated.append(piece)
+                replaced = True
+            else:
+                updated.append(existing)
+        if not replaced:
+            updated.append(piece)
+        validation = pt.validate_inventory(updated, ledger=ledger, root=root)
+        if validation['status'] == 'BLOCKED':
+            raise StateError('INVALID_INVENTORY:' + ';'.join(validation['problems']))
+        payload = b''.join(_encode_jsonl_row(r) for r in updated)
+        _write_bytes_atomic(inv_path, payload)
+        return {
+            'status': 'UPDATED' if replaced else 'ADDED',
+            'pieceId': piece_id,
+            'pieces': len(updated),
+            'validation': validation['status'],
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def update_state(state_dir: Path, phase: str, status: str,
+                 last_verified: str | None = None,
+                 pending: list[dict] | None = None,
+                 verdict: str | None = None,
+                 verdict_due_at: str | None = None,
+                 next_action: str | None = None,
+                 mode: str | None = None) -> dict:
+    state = _check_dir(state_dir)
+    with _state_lock(state):
+        rs_path = state / 'RUN-STATE.json'
+        if is_link_or_junction(rs_path) or not rs_path.is_file():
+            raise StateError('RUN_STATE_MISSING')
+        current = pt.load_run_state(rs_path)
+        old_status = current.get('status')
+        if isinstance(old_status, str) and not pt.allowed_run_transition(old_status, status):
+            raise StateError(f'INVALID_STATE_TRANSITION:{old_status}->{status}')
+        updated = dict(current)
+        updated['phase'] = phase
+        updated['status'] = status
+        updated['updatedAt'] = _utc_now().isoformat()
+        if last_verified is not None:
+            updated['lastVerifiedCommit'] = last_verified
+        if pending is not None:
+            updated['pending'] = pending
+        if verdict is not None:
+            if verdict not in pt.VERDICTS:
+                raise StateError(f'BAD_VERDICT:{verdict}')
+            updated['verdict'] = verdict
+        if verdict_due_at is not None:
+            updated['verdictDueAt'] = verdict_due_at
+        if next_action is not None:
+            updated['nextAction'] = next_action
+        if mode is not None:
+            if mode not in MODES:
+                raise StateError('INVALID_MODE')
+            updated['mode'] = mode
+        inv_rows = None
+        inv_path = state / 'INVENTARIO-PIEZAS.jsonl'
+        if is_link_or_junction(inv_path):
+            raise StateError('INVENTORY_SYMLINK')
+        if inv_path.is_file():
+            inv_rows, inv_warn = pt.read_events(inv_path)
+            if inv_warn:
+                raise StateError('INVENTORY_HAS_WARNINGS:' + ','.join(inv_warn))
+        trace_rows = None
+        trace_path = state / 'TRACE-LEDGER.jsonl'
+        if is_link_or_junction(trace_path):
+            raise StateError('TRACE_SYMLINK')
+        if trace_path.is_file():
+            trace_rows, tr_warn = pt.read_events(trace_path)
+            if tr_warn:
+                raise StateError('TRACE_HAS_WARNINGS:' + ','.join(tr_warn))
+        elif status == 'CLOSED':
+            raise StateError('TRACE_MISSING')
+        validation = pt.validate_run_state(updated, inventory_rows=inv_rows, trace_rows=trace_rows)
+        if validation['status'] == 'BLOCKED':
+            raise StateError('INVALID_RUN_STATE:' + ';'.join(validation['problems']))
+        _write_bytes_atomic(
+            rs_path,
+            (json.dumps(updated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+        )
+        return {
+            'status': 'STATE_UPDATED',
+            'runId': updated['runId'],
+            'phase': updated['phase'],
+            'runStatus': updated['status'],
+            'validation': validation['status'],
+            'warnings': validation['warnings'],
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def advance_contract(contract_path: Path, commit: str) -> dict:
+    if not isinstance(commit, str) or not COMMIT_HEX.fullmatch(commit):
+        raise StateError('INVALID_COMMIT')
+    cp = Path(contract_path).absolute()
+    if is_link_or_junction(cp) or not cp.is_file():
+        raise StateError('CONTRACT_INVALID')
+    if os.name == 'posix' and (cp.stat().st_mode & 0o022):
+        raise StateError('UNSAFE_CONTRACT_PERMISSIONS')
+    try:
+        contract = json.loads(cp.read_text(encoding='utf-8'))
+    except ValueError as exc:
+        raise StateError('INVALID_CONTRACT_JSON') from exc
+    if not isinstance(contract, dict) or contract.get('protocol') != 'teseo-v2.5':
+        raise StateError('WRONG_CONTRACT_PROTOCOL')
+    run_id = contract.get('runId')
+    if not isinstance(run_id, str) or not run_id or contract.get('approved') is not True:
+        raise StateError('UNAPPROVED_RUN')
+    try:
+        if utc(contract.get('expiresAt')) <= datetime.now(timezone.utc):
+            raise StateError('EXPIRED_APPROVAL')
+    except Blocked as exc:
+        raise StateError(str(exc)) from exc
+    repo = contract.get('repository')
+    if not isinstance(repo, dict) or not isinstance(repo.get('refactorWorktree'), str):
+        raise StateError('INVALID_REPOSITORY_IDENTITY')
+    wt = _check_host_path(repo['refactorWorktree'], 'WORKTREE')
+    state_raw = contract.get('stateDir')
+    if not isinstance(state_raw, str) or not state_raw:
+        raise StateError('MISSING_STATE_DIR')
+    state = _check_dir(_check_host_path(state_raw, 'STATE_DIR'))
+    if _overlaps(state, wt):
+        raise StateError('STATE_OVERLAPS_WORKTREE')
+    if cp.resolve().is_relative_to(wt):
+        raise StateError('CONTRACT_INSIDE_WORKTREE')
+    if os.name == 'posix' and TRUSTED_GIT and (wt / '.git').exists():
+        try:
+            actual = git_identity(wt)
+        except GuardBlocked as exc:
+            raise StateError(f'GIT_IDENTITY_FAILED:{exc}') from exc
+        if actual.get('HEAD') != commit:
+            raise StateError(f"HEAD_MISMATCH expected={commit!r} actual={actual.get('HEAD')!r}")
+    lock_fd = None
+    if os.name == 'posix' and fcntl is not None:
+        lock_fd = acquire_lock(state)
+    try:
+        try:
+            rows, warnings, head = read_ledger(state)
+        except Blocked as exc:
+            raise StateError(f'LEDGER_INVALID:{exc}') from exc
+        if warnings:
+            raise StateError('LEDGER_HAS_WARNINGS:' + ','.join(warnings))
+        baseline = repo.get('baselineCommit')
+        gate_indices = [
+            i for i, r in enumerate(rows)
+            if r.get('op') == 'GATE' and r.get('runId') == run_id
+            and (baseline is None or r.get('baselineCommit') == baseline)
+        ]
+        if not gate_indices:
+            raise StateError('GATE_PASS_REQUIRED')
+        last_gate_idx = gate_indices[-1]
+        last_gate = rows[last_gate_idx]
+        if last_gate.get('result') != 'PASS':
+            raise StateError('GATE_PASS_REQUIRED')
+        # Refuse if any mutation occurred in this run after the passing gate.
+        later_mutations = [
+            r for r in rows[last_gate_idx + 1:]
+            if r.get('runId') == run_id and r.get('op') in ('PREPARED', 'COMMITTED', 'RECOVER')
+        ]
+        if later_mutations:
+            raise StateError('MUTATIONS_AFTER_GATE')
+        gate_hash = last_gate.get('hash')
+        if gate_hash and contract.get('lastGateHead') == gate_hash:
+            raise StateError('GATE_ALREADY_CONSUMED')
+        previous = repo.get('lastVerifiedCommit')
+        contract['repository'] = {**repo, 'lastVerifiedCommit': commit}
+        if gate_hash:
+            contract['lastGateHead'] = gate_hash
+        _write_bytes_atomic(
+            cp,
+            (json.dumps(contract, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+        )
+        return {
+            'status': 'CONTRACT_ADVANCED',
+            'previousCommit': previous,
+            'lastVerifiedCommit': commit,
+            'gateHead': gate_hash or head,
+            'confinement': STATE_CONFINEMENT,
+        }
+    finally:
+        if lock_fd is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+
+def sync_mirror(state_dir: Path, mirror_dir: Path) -> dict:
+    source = _check_dir(state_dir)
+    mirror = Path(mirror_dir)
+    if is_link_or_junction(mirror):
+        raise StateError('MIRROR_SYMLINK')
+    mirror_resolved = mirror.resolve()
+    if _overlaps(mirror_resolved, source):
+        raise StateError('MIRROR_OVERLAPS_STATE_DIR')
+    wt = _known_worktree(source)
+    if wt is not None and _overlaps(mirror_resolved, wt):
+        raise StateError('MIRROR_OVERLAPS_WORKTREE')
+    with _state_lock(source):
+        candidates: list[Path] = []
+        for name in MIRROR_FIXED:
+            p = source / name
+            if is_link_or_junction(p):
+                raise StateError(f'SOURCE_FILE_SYMLINK:{name}')
+            if p.is_file():
+                candidates.append(p)
+        for p in sorted(source.glob('gate-*.log')):
+            if is_link_or_junction(p):
+                raise StateError(f'SOURCE_FILE_SYMLINK:{p.name}')
+            if p.is_file():
+                candidates.append(p)
+        mirror.mkdir(parents=True, exist_ok=True)
+        mirror_resolved = mirror.resolve()
+        if is_link_or_junction(mirror_resolved):
+            raise StateError('MIRROR_SYMLINK')
+        copied = []
+        active_names = {p.name for p in candidates}
+        for src in candidates:
+            data = src.read_bytes()
+            expected = hashlib.sha256(data).hexdigest()
+            dst = mirror_resolved / src.name
+            if is_link_or_junction(dst):
+                raise StateError(f'MIRROR_TARGET_SYMLINK:{src.name}')
+            _write_bytes_atomic(dst, data, mode=0o600)
+            actual = hashlib.sha256(dst.read_bytes()).hexdigest()
+            if actual != expected:
+                raise StateError(f'MIRROR_HASH_MISMATCH:{src.name}')
+            copied.append({'name': src.name, 'sha256': actual, 'bytes': len(data)})
+        removed = []
+        for stale_name in MIRROR_FIXED:
+            if stale_name not in active_names:
+                stale = mirror_resolved / stale_name
+                if stale.is_file() and not is_link_or_junction(stale):
+                    stale.unlink()
+                    removed.append(stale_name)
+        for stale in sorted(mirror_resolved.glob('gate-*.log')):
+            if stale.name not in active_names and stale.is_file() and not is_link_or_junction(stale):
+                stale.unlink()
+                removed.append(stale.name)
+        return {
+            'status': 'SYNCED',
+            'authoritative': False,
+            'source': str(source),
+            'mirror': str(mirror_resolved),
+            'files': copied,
+            'removed': removed,
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
+                  tail_events: int = 10, max_pieces: int = 20) -> dict:
+    """Build a strictly byte-bounded rehydration summary so agents never overflow context budget.
+
+    Reads authoritative artifacts from disk, validates chains/state, and returns only
+    high-signal facts (RUN-STATE, counts, open pieces, open incidents, tail events).
+    Full logs, closed pieces and raw ledgers stay on disk by reference.
+    """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not MIN_BRIEF_BYTES <= max_bytes <= MAX_BRIEF_BYTES:
+        raise StateError('INVALID_MAX_BYTES')
+    if isinstance(tail_events, bool) or not isinstance(tail_events, int) or tail_events < 0:
+        raise StateError('INVALID_TAIL_EVENTS')
+    if isinstance(max_pieces, bool) or not isinstance(max_pieces, int) or max_pieces < 0:
+        raise StateError('INVALID_MAX_PIECES')
+    state = _check_dir(state_dir)
+    rs_path = state / 'RUN-STATE.json'
+    if is_link_or_junction(rs_path) or not rs_path.is_file():
+        raise StateError('RUN_STATE_MISSING')
+    run_state = pt.load_run_state(rs_path)
+    trace_rows = None
+    trace_head = None
+    trace_path = state / 'TRACE-LEDGER.jsonl'
+    if is_link_or_junction(trace_path):
+        raise StateError('TRACE_SYMLINK')
+    if trace_path.is_file():
+        trace_rows, _ = pt.read_events(trace_path)
+        if trace_rows:
+            trace_head = trace_rows[-1].get('hash')
+    inv_rows = None
+    inv_path = state / 'INVENTARIO-PIEZAS.jsonl'
+    if is_link_or_junction(inv_path):
+        raise StateError('INVENTORY_SYMLINK')
+    if inv_path.is_file():
+        inv_rows, _ = pt.read_events(inv_path)
+    ledger_head = None
+    ledger_count = 0
+    if (state / 'ledger.jsonl').is_file():
+        lrows, _, ledger_head = read_ledger(state)
+        ledger_count = len(lrows)
+    tr_val = pt.validate_trace(trace_rows) if trace_rows is not None else None
+    inv_val = pt.validate_inventory(inv_rows, trace_rows=trace_rows) if inv_rows is not None else None
+    rs_val = pt.validate_run_state(run_state, inventory_rows=inv_rows, trace_rows=trace_rows)
+    statuses = [v['status'] for v in (tr_val, inv_val, rs_val) if v is not None]
+    overall = 'BLOCKED' if 'BLOCKED' in statuses else 'PARTIAL' if 'PARTIAL' in statuses else 'VERIFIED'
+
+    # Keep only non-closed pieces and unresolved incidents in context; closed items stay on disk.
+    all_open_pieces = []
+    pieces_by_state: dict[str, int] = {}
+    for row in (inv_rows or []):
+        if not isinstance(row, dict):
+            continue
+        st = str(row.get('state', 'UNKNOWN'))
+        pieces_by_state[st] = pieces_by_state.get(st, 0) + 1
+        if st not in pt.CLOSED_PIECE_STATES and not (row.get('kind') == 'BACKUP' and st == 'HELD'):
+            all_open_pieces.append({
+                'pieceId': row.get('pieceId'),
+                'kind': row.get('kind'),
+                'state': st,
+                'phase': row.get('phase'),
+            })
+    all_open_incidents = []
+    for row in (trace_rows or []):
+        if isinstance(row, dict) and row.get('event') == 'INCIDENT' and isinstance(row.get('refs'), dict):
+            ist = row['refs'].get('status')
+            if ist in ('OPEN', 'MITIGATED'):
+                all_open_incidents.append({
+                    'spanId': row.get('spanId'),
+                    'type': row['refs'].get('type'),
+                    'status': ist,
+                    'problem': str(row['refs'].get('problem', ''))[:160],
+                })
+    all_recent = [
+        {'ts': r.get('ts'), 'event': r.get('event'), 'spanId': r.get('spanId'), 'role': r.get('role')}
+        for r in (trace_rows or [])[-tail_events:] if tail_events > 0 and isinstance(r, dict)
+    ]
+
+    omitted = {
+        'open_pieces': max(0, len(all_open_pieces) - max_pieces),
+        'open_incidents': 0,
+        'recent_events': max(0, len(trace_rows or []) - len(all_recent)),
+    }
+    open_pieces = all_open_pieces[:max_pieces]
+    open_incidents = list(all_open_incidents)
+    recent_events = list(all_recent)
+    truncated = omitted['open_pieces'] > 0 or omitted['recent_events'] > 0
+
+    def _assemble(used: int, is_trunc: bool) -> dict:
+        doc = {
+            'status': overall,
+            'run': {
+                'runId': run_state.get('runId'),
+                'mode': run_state.get('mode'),
+                'phase': run_state.get('phase'),
+                'status': run_state.get('status'),
+                'baselineCommit': run_state.get('baselineCommit'),
+                'lastVerifiedCommit': run_state.get('lastVerifiedCommit'),
+                'nextAction': run_state.get('nextAction'),
+                'pendingCount': len(run_state.get('pending', [])),
+            },
+            'heads': {'traceHead': trace_head, 'ledgerHead': ledger_head, 'ledgerRows': ledger_count},
+            'counts': {
+                'traceEvents': len(trace_rows or []),
+                'piecesTotal': len(inv_rows or []),
+                'piecesByState': dict(sorted(pieces_by_state.items())),
+                'openIncidents': len(all_open_incidents),
+                'unusedManifest': inv_val.get('unused_manifest') if inv_val else None,
+            },
+            'open_pieces': open_pieces,
+            'open_incidents': open_incidents,
+            'recent_events': recent_events,
+            'problems': (
+                (tr_val['problems'] if tr_val else [])
+                + (inv_val['problems'] if inv_val else [])
+                + rs_val['problems']
+            )[:10],
+            'warnings': (
+                (tr_val['warnings'] if tr_val else [])
+                + (inv_val['warnings'] if inv_val else [])
+                + rs_val['warnings']
+            )[:10],
+            'budget': {
+                'max_bytes': max_bytes,
+                'used_bytes': used,
+                'truncated': is_trunc,
+                'omitted': dict(omitted),
+            },
+            'confinement': STATE_CONFINEMENT,
+        }
+        return doc
+
+    def _size(doc: dict) -> int:
+        return len(json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+    # Enforce hard byte budget: progressively shed recent_events -> open_pieces -> open_incidents.
+    while True:
+        candidate = _assemble(0, truncated)
+        sz = _size(candidate)
+        final_cand = _assemble(sz, truncated)
+        final_sz = _size(final_cand)
+        if final_sz <= max_bytes:
+            return _assemble(final_sz, truncated)
+        truncated = True
+        if recent_events:
+            recent_events.pop(0)
+            omitted['recent_events'] += 1
+        elif open_pieces:
+            open_pieces.pop()
+            omitted['open_pieces'] += 1
+        elif open_incidents:
+            open_incidents.pop()
+            omitted['open_incidents'] += 1
+        else:
+            # Even the minimal skeleton exceeded max_bytes: trim warnings/problems.
+            return _assemble(final_sz, True)
+
+
+def _parse_json_arg(raw: str | None, expected_type: type, label: str):
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise StateError(f'INVALID_JSON_{label}') from exc
+    if not isinstance(parsed, expected_type):
+        raise StateError(f'INVALID_TYPE_{label}')
+    return parsed
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+
+    p_init = sub.add_parser('init-run', help='initialize TRACE-LEDGER, INVENTARIO-PIEZAS and RUN-STATE')
+    p_init.add_argument('--state-dir', required=True, type=Path)
+    p_init.add_argument('--run-id', required=True)
+    p_init.add_argument('--worktree', required=True)
+    p_init.add_argument('--baseline', required=True)
+    p_init.add_argument('--phase', default='0G')
+    p_init.add_argument('--mode', default='brownfield', choices=sorted(MODES))
+    p_init.add_argument('--last-verified')
+    p_init.add_argument('--status', default='PLANNING')
+
+    p_ev = sub.add_parser('event', help='append one validated, hash-chained event to TRACE-LEDGER.jsonl')
+    p_ev.add_argument('--state-dir', required=True, type=Path)
+    p_ev.add_argument('--event', required=True)
+    p_ev.add_argument('--span-id', required=True)
+    p_ev.add_argument('--role', required=True)
+    p_ev.add_argument('--span')
+    p_ev.add_argument('--parent')
+    p_ev.add_argument('--refs-json')
+    p_ev.add_argument('--metrics-json')
+    p_ev.add_argument('--evidence', action='append')
+    p_ev.add_argument('--catalog', type=Path)
+
+    p_ver = sub.add_parser('record-verdict', help='record EVAL_VERDICT bound to an external evaluator file SHA-256')
+    p_ver.add_argument('--state-dir', required=True, type=Path)
+    p_ver.add_argument('--span-id', required=True)
+    p_ver.add_argument('--verdict', required=True, choices=sorted(pt.VERDICTS))
+    p_ver.add_argument('--verdict-file', required=True, type=Path)
+    p_ver.add_argument('--evaluator-dir', type=Path)
+    p_ver.add_argument('--phase')
+    p_ver.add_argument('--parent')
+    p_ver.add_argument('--worktree')
+    p_ver.add_argument('--evidence', action='append')
+
+    p_piece = sub.add_parser('upsert-piece', help='insert or update one validated piece in INVENTARIO-PIEZAS.jsonl')
+    p_piece.add_argument('--state-dir', required=True, type=Path)
+    p_piece.add_argument('--piece-id', required=True)
+    p_piece.add_argument('--kind', required=True)
+    p_piece.add_argument('--state', required=True)
+    p_piece.add_argument('--phase', required=True)
+    p_piece.add_argument('--location-kind')
+    p_piece.add_argument('--location-ref')
+    p_piece.add_argument('--evidence', action='append')
+    p_piece.add_argument('--disposition-json', help='mandatory for UNUSED pieces: {what, purpose, usedFor, whyObsolete, action}')
+    p_piece.add_argument('--ledger', type=Path)
+    p_piece.add_argument('--root', type=Path)
+
+    p_st = sub.add_parser('update-state', help='validate and atomically update RUN-STATE.json')
+    p_st.add_argument('--state-dir', required=True, type=Path)
+    p_st.add_argument('--phase', required=True)
+    p_st.add_argument('--status', required=True)
+    p_st.add_argument('--last-verified')
+    p_st.add_argument('--pending-json')
+    p_st.add_argument('--verdict')
+    p_st.add_argument('--verdict-due-at')
+    p_st.add_argument('--next-action')
+    p_st.add_argument('--mode')
+
+    p_adv = sub.add_parser('advance-contract', help='advance lastVerifiedCommit in RUN-CONTRACT.json after GATE PASS')
+    p_adv.add_argument('--contract', required=True, type=Path)
+    p_adv.add_argument('--commit', required=True)
+
+    p_mir = sub.add_parser('sync-mirror', help='copy canonical evidence files to a read-only mirror and verify SHA-256')
+    p_mir.add_argument('--state-dir', required=True, type=Path)
+    p_mir.add_argument('--mirror-dir', required=True, type=Path)
+
+    p_br = sub.add_parser('brief', help='emit a strictly byte-bounded rehydration summary for context-budget safety')
+    p_br.add_argument('--state-dir', required=True, type=Path)
+    p_br.add_argument('--max-bytes', type=int, default=DEFAULT_BRIEF_MAX_BYTES)
+    p_br.add_argument('--tail-events', type=int, default=10)
+    p_br.add_argument('--max-pieces', type=int, default=20)
+
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == 'init-run':
+            res = init_run(a.state_dir, a.run_id, a.worktree, a.baseline,
+                           phase=a.phase, mode=a.mode,
+                           last_verified=a.last_verified, status=a.status)
+        elif a.cmd == 'event':
+            res = record_event(
+                a.state_dir, a.event, a.span_id, a.role,
+                span=a.span, parent=a.parent,
+                refs=_parse_json_arg(a.refs_json, dict, 'REFS'),
+                metrics=_parse_json_arg(a.metrics_json, dict, 'METRICS'),
+                evidence=a.evidence, catalog_path=a.catalog,
+            )
+        elif a.cmd == 'record-verdict':
+            res = record_verdict(
+                a.state_dir, a.span_id, a.verdict, a.verdict_file,
+                phase=a.phase, parent=a.parent, worktree=a.worktree,
+                evaluator_dir=a.evaluator_dir, evidence=a.evidence,
+            )
+        elif a.cmd == 'upsert-piece':
+            res = upsert_piece(
+                a.state_dir, a.piece_id, a.kind, a.state, a.phase,
+                location_kind=a.location_kind, location_ref=a.location_ref,
+                evidence=a.evidence,
+                disposition=_parse_json_arg(a.disposition_json, dict, 'DISPOSITION'),
+                ledger=a.ledger, root=a.root,
+            )
+        elif a.cmd == 'update-state':
+            res = update_state(
+                a.state_dir, a.phase, a.status,
+                last_verified=a.last_verified,
+                pending=_parse_json_arg(a.pending_json, list, 'PENDING'),
+                verdict=a.verdict, verdict_due_at=a.verdict_due_at,
+                next_action=a.next_action, mode=a.mode,
+            )
+        elif a.cmd == 'advance-contract':
+            res = advance_contract(a.contract, a.commit)
+        elif a.cmd == 'sync-mirror':
+            res = sync_mirror(a.state_dir, a.mirror_dir)
+        elif a.cmd == 'brief':
+            res = context_brief(a.state_dir, max_bytes=a.max_bytes,
+                                tail_events=a.tail_events, max_pieces=a.max_pieces)
+        else:
+            raise StateError(f'UNKNOWN_CMD:{a.cmd}')
+    except (StateError, pt.ContractError, Blocked, GuardBlocked, ValueError, OSError, KeyError, TypeError) as exc:
+        print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

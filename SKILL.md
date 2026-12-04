@@ -88,10 +88,13 @@ La v2.5 añade `references/gobernanza-v2.5.md` y herramientas ejecutables
 acotadas. La gobernanza real no nace de escribir reglas: antes de cada cambio
 se verifica identidad Git, ámbito de archivo, autorización con caducidad,
 preimagen y postimagen. Se emplea `scripts/path_policy.py` para detectar
-symlinks/rutas fuera de alcance; `scripts/teseo_runner.py` sólo permite reemplazo
-atómico/recuperación de archivos existentes bajo contrato confiable externo.
-Cuando el entorno no permita enforcement verificable, **BLOCKED**: no habilitar
-escrituras directas como atajo.
+symlinks/rutas fuera de alcance; `scripts/teseo_runner.py` permite reemplazo
+atómico/recuperación de archivos existentes (`WRITE`) y creación exclusiva
+opt-in de archivos nuevos (`CREATE`, cuando el contrato la autoriza
+explícitamente) bajo contrato confiable externo; `scripts/teseo_state.py`
+gestiona la escritura validada de traza, inventario, snapshot, avance de
+contrato y espejo sin scripts ad-hoc. Cuando el entorno no permita enforcement
+verificable, **BLOCKED**: no habilitar escrituras directas como atajo.
 
 Fuera de un host POSIX (Linux, macOS, WSL) el runner y el guard responden
 `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`), no degradan. El
@@ -107,15 +110,18 @@ verifica por contratos explícitos mediante `scripts/verify_invariants.py`;
 de `scripts/evidence_graph.py` requieren fuente/hash, pero no prueban causalidad.
 
 **No confundir el alcance implementado:** la primitiva v2.5 cubre archivos
-regulares existentes en POSIX y recuperación de su contenido. No provee
-transacciones multiarchivo, aislamiento de todos los procesos, recuperación
-de efectos externos ni coordinación distribuida. Los demás flujos siguen
-sujetos a aprobación, simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
+regulares existentes (`WRITE`), creación opt-in exclusiva (`CREATE`) y su
+recuperación en POSIX. No provee transacciones multiarchivo, aislamiento de
+todos los procesos, recuperación de efectos externos ni coordinación
+distribuida. Los demás flujos siguen sujetos a aprobación,
+simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
 
 ## Quinto mandato v2.5.1: paridad de modos, oráculo degradado y redacción
 
-Lecciones de una auditoría real; son procedimiento, no criterios nuevos ni
-cambios del runner. Detalle y ejemplos en
+Lecciones de auditorías reales (procedimiento en
+`references/paridad-de-modos-y-redaccion.md`, acompañado en este candidato por
+el soporte opt-in `CREATE`, `scripts/teseo_state.py` y el endurecimiento de
+traza y compuerta para greenfield). Detalle y ejemplos en
 `references/paridad-de-modos-y-redaccion.md`.
 
 - **Paridad de modos y canales:** un mismo contrato rige el modo real y sus
@@ -185,6 +191,36 @@ cambios del runner. Detalle y ejemplos en
     clean, rebase, push --force, reemplazo de refs, borrado de worktrees, etc.
 21. **Las cartas Git son medios, no objetivos:** todo diagnóstico requiere
     hipótesis, prueba falsable, evidencia e incertidumbre explícita.
+22. **Repositorio limpio antes de refactorizar:** antes de abrir el refactor,
+    el árbol debe pasar `git_guard.py inspect --repo <worktree> --require-clean`
+    sin cambios pendientes ni archivos sin rastrear (`REPO_NOT_CLEAN` → `BLOCKED`).
+23. **Configuración, origen de base de datos, variables de entorno y arranque verificados:**
+    entender qué pide el repositorio (`.env.example`, config, BD/migraciones) y
+    correr `environment_probe.py --check-safe-env` **antes y después del refactor**
+    (sin exponer secretos). Jamás ejecutar contra entornos o bases de datos de
+    producción/remotas sin aislamiento (`BLOCKED_PRODUCTION_OR_REMOTE_TARGET`).
+    Al terminar el refactor, comprobar que las configuraciones siguen cumpliendo
+    y verificar el **arranque mínimo** buscando primero en el código/repo si
+    existe una fuente local de datos o semilla; si falta configuración requerida
+    (`INCOMPLETE_CONFIG_ASK_OWNER`) o hay ambigüedad de arranque, **preguntar
+    al titular qué hacer** antes de asumir o inventar credenciales/entornos.
+24. **Contratos productor ↔ consumidor y contenido web real (nunca "200 porque sí"):**
+    antes y después del refactor verificar de lado a lado con `scripts/contract_check.py`
+    la cadena completa (*frontend/formulario → payload → endpoint → controlador/lógica
+    → persistencia BD → API `200` y confirmación*). En navegación web, una
+    petición `GET` debe devolver `200`, el contenido HTML referente al HTML
+    original y recursos referenciados válidos sin errores `400`/`500` al consumir
+    en frontend.
+25. **Manifiesto obligatorio de piezas en desuso (`UNUSED`):** todo archivo que
+    quede sin uso tras un refactor debe registrarse en `INVENTARIO-PIEZAS.jsonl`
+    (`kind: "UNUSED"`) declarando `what` (qué es), `purpose` (para qué sirve),
+    `usedFor` (para qué se utilizó), `whyObsolete` (por qué quedó desactualizado)
+    y `action` (`ELIMINAR`, `CONSERVAR` o `ARCHIVAR`).
+26. **Máquinas de estados estrictas y presupuesto de contexto:** respetar las
+    transiciones válidas en `RUN-STATE`, inventario y spans (un run `CLOSED` es
+    terminal; `RECOVERED` exige nuevo `stepId`), y rehidratar con
+    `teseo_state.py brief --max-bytes` para nunca desbordar el presupuesto de
+    contexto cargando trazas o logs completos.
 
 ## Clasificación obligatoria del cambio (v2.3)
 

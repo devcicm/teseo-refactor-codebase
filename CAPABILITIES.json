@@ -39,11 +39,12 @@
     },
     {
       "id": "ENVIRONMENT_INVENTORY",
-      "status": "IMPLEMENTED_LIMITED",
-      "claim": "Inventario pasivo de artefactos observables; no verifica runtimes ejecutandolos",
+      "status": "TESTED_SCOPE",
+      "claim": "Inventario pasivo de artefactos, variables de entorno (.env* y process.env, solo nombres y modo) y origen de bases de datos (motor y clase local/loopback/remoto/produccion sin exponer credenciales); --check-safe-env devuelve BLOCKED ante entorno o BD de produccion/remota. No verifica runtimes ejecutandolos",
       "evidence": [
         "scripts/environment_probe.py",
-        "tests/test_v25_adversarial.py"
+        "tests/test_v25_adversarial.py",
+        "tests/test_v25_contracts.py"
       ]
     },
     {
@@ -67,10 +68,33 @@
     {
       "id": "ATOMIC_FILE_WRITE",
       "status": "TESTED_SCOPE",
-      "claim": "Sustitucion y recuperacion de un archivo regular existente conservando modo y dueno; no estado externo, xattrs ni ACL",
+      "claim": "Sustitucion y recuperacion de un archivo regular existente conservando modo y dueno; un WRITE nunca crea archivos; no estado externo, xattrs ni ACL",
       "evidence": [
         "scripts/teseo_runner.py",
         "tests/test_v25_runner.py"
+      ]
+    },
+    {
+      "id": "CONTROLLED_FILE_CREATE",
+      "status": "TESTED_SCOPE",
+      "claim": "Creacion opt-in de archivos nuevos con operacion CREATE explicita en authorizedOperations (greenfield preventivo o modulos autorizados): directorios padres confinados via dir_fd+O_NOFOLLOW, escritura exclusiva sin sobrescribir existentes, stepApproval, dependsOn y RECOVER que elimina solo si el SHA-256 coincide. WRITE sigue prohibiendo archivos nuevos",
+      "evidence": [
+        "scripts/teseo_runner.py",
+        "scripts/path_policy.py",
+        "tests/test_v25_runner.py",
+        "tests/test_v25_greenfield.py"
+      ]
+    },
+    {
+      "id": "STATE_CLI_MANAGER",
+      "status": "TESTED_SCOPE",
+      "claim": "CLI oficial teseo_state.py para inicializar runs, anexar eventos encadenados (rechazando EVAL_VERDICT y role=evaluator en event), registrar veredictos ligados por SHA-256 a archivo externo (record-verdict), actualizar inventario y RUN-STATE imponiendo maquinas de estados antes de escribir, emitir resumen acotado por context budget (brief --max-bytes), avanzar el contrato tras GATE PASS sin mutaciones posteriores y sincronizar un espejo solo lectura verificado por SHA-256",
+      "evidence": [
+        "scripts/teseo_state.py",
+        "scripts/process_trace.py",
+        "tests/test_v25_state.py",
+        "tests/test_v25_greenfield.py",
+        "tests/test_v25_brownfield.py"
       ]
     },
     {
@@ -80,6 +104,15 @@
       "evidence": [
         "scripts/verify_invariants.py",
         "tests/test_v25_adversarial.py"
+      ]
+    },
+    {
+      "id": "PRODUCER_CONSUMER_CONTRACT",
+      "status": "TESTED_SCOPE",
+      "claim": "Valida alineacion estatica productor-consumidor (API, endpoint, controlador, requestSchema/sentFields, responseSchema estricto por tipo, marcadores HTML, assets referenciados y persistencia en BD) y verifica respuestas capturadas (--observations) o HTTP loopback opt-in (--base-url), rechazando falsos 200 sin contenido y errores 4xx/5xx",
+      "evidence": [
+        "scripts/contract_check.py",
+        "tests/test_v25_contracts.py"
       ]
     },
     {
@@ -124,11 +157,13 @@
     {
       "id": "GATE_RUNNER",
       "status": "TESTED_SCOPE",
-      "claim": "Ejecuta la compuerta bajo contrato: solo argv literal del coordinador, timeout obligatorio, locks de ledger y worktree tomados, resultado y hash de salida en el ledger encadenado. Modo plan que no ejecuta. El baseline nunca avanza aqui",
+      "claim": "Ejecuta la compuerta bajo contrato: solo argv literal del coordinador, timeout obligatorio, locks de ledger y worktree tomados, confinamiento de cwd (sin symlinks), postflight tras ejecucion, logs preservados por corrida y resultado/hash en el ledger encadenado. Modo plan con paridad de validacion. El baseline nunca avanza aqui",
       "evidence": [
         "scripts/gate_runner.py",
         "references/gobernanza-v2.5.md",
-        "tests/test_v25_gate.py"
+        "tests/test_v25_gate.py",
+        "tests/test_v25_greenfield.py",
+        "tests/test_v25_brownfield.py"
       ]
     },
     {
@@ -174,7 +209,7 @@
     {
       "id": "PROCESS_TRACE",
       "status": "TESTED_SCOPE",
-      "claim": "Valida y resume la traza del proceso (TRACE-LEDGER.jsonl encadenada por hash): anidamiento de spans, roles, veredictos solo del evaluador. Registro del proceso, no telemetria del programa",
+      "claim": "Valida y resume la traza del proceso (TRACE-LEDGER.jsonl encadenada por hash): anidamiento de spans, roles, veredictos solo del evaluador, corroboracion externa con --evaluator-dir (verdictFile+verdictSha256), coherencia de fases, cierre consistente y deteccion de mutaciones sin trazar. Registro del proceso, no telemetria del programa",
       "evidence": [
         "scripts/process_trace.py",
         "references/evaluacion-y-observabilidad.md",
@@ -184,11 +219,13 @@
     {
       "id": "PIECE_INVENTORY",
       "status": "TESTED_SCOPE",
-      "claim": "Valida el inventario de piezas: toda pieza existente tiene ubicacion bien formada (commit, linea de ledger, respaldo, ruta o documento) y toda ubicacion es cruzable con el ledger y el checkout",
+      "claim": "Valida el inventario de piezas y su maquina de estados por tipo (incluyendo UNUSED con disposicion obligatoria what/purpose/usedFor/whyObsolete/action en ELIMINAR|CONSERVAR|ARCHIVAR): toda pieza existente tiene ubicacion bien formada, transiciones validas y ubicacion cruzable con ledger, checkout y traza",
       "evidence": [
         "scripts/process_trace.py",
+        "scripts/teseo_state.py",
         "references/evaluacion-y-observabilidad.md",
-        "tests/test_v25_trace.py"
+        "tests/test_v25_trace.py",
+        "tests/test_v25_brownfield.py"
       ]
     },
     {
@@ -244,7 +281,7 @@
     {
       "id": "STEP_DEPENDENCIES",
       "status": "TESTED_SCOPE",
-      "claim": "Un paso puede declarar dependsOn (runId/stepId) y el WRITE no procede hasta que esos pasos consten como COMMITTED en el ledger compartido",
+      "claim": "Un paso WRITE o CREATE puede declarar dependsOn (runId/stepId) y no procede hasta que esos pasos consten como COMMITTED activos (no revertidos con RECOVER) en el ledger compartido",
       "evidence": [
         "scripts/teseo_runner.py",
         "tests/test_v25_runner.py"
@@ -314,7 +351,7 @@
     {
       "id": "NON_POSIX_RUNNER_HOST",
       "status": "NOT_IMPLEMENTED",
-      "claim": "teseo_runner.py y git_guard.py necesitan host POSIX y /usr/bin/git; en otros hosts responden BLOCKED (WSL sirve en Windows)",
+      "claim": "teseo_runner.py, git_guard.py, gate_runner.py e integration_order.py necesitan host POSIX y /usr/bin/git; en otros hosts responden BLOCKED (WSL sobre ext4 sirve en Windows)",
       "evidence": [
         "references/gobernanza-v2.5.md",
         "tests/test_v25_runner.py"
@@ -332,7 +369,7 @@
     {
       "id": "INTENT_APPROVAL",
       "status": "TESTED_SCOPE",
-      "claim": "Opcional: con stepApproval \"coordinator\" cada WRITE exige una fila del coordinador con paso, ruta y hash del contenido exactos; RECOVER no la requiere",
+      "claim": "Opcional: con stepApproval \"coordinator\" cada WRITE o CREATE exige una fila del coordinador con paso, ruta y hash del contenido exactos (y en CREATE, ademas el modo); RECOVER no la requiere",
       "evidence": [
         "references/gobernanza-v2.5.md",
         "tests/test_v25_runner.py"

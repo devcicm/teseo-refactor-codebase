@@ -510,22 +510,40 @@ def materialise(repo, treeish):
     if not TRUSTED_GIT:
         raise Blocked('TRUSTED_GIT_UNAVAILABLE')
     try:
+        listed = subprocess.run(git_command(repo) + ['ls-tree', '-r', '--name-only', treeish],
+                                capture_output=True, env=git_environment(), check=False, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise Blocked('GIT_TIMEOUT: git ls-tree') from exc
+    if listed.returncode:
+        raise Blocked('git ls-tree failed: ' + listed.stderr.decode('utf-8', 'replace')[:300])
+    temp = Path(tempfile.mkdtemp(prefix='teseo-tree-'))
+    if not listed.stdout.strip():
+        # Empty tree (e.g. greenfield bootstrap with git commit --allow-empty):
+        # git archive would emit only a PAX header and make tarfile.open fail.
+        return temp
+    try:
         process = subprocess.run(git_command(repo) + ['archive', '--format=tar', treeish],
                                  capture_output=True, env=git_environment(), check=False, timeout=GIT_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
+        shutil.rmtree(temp, ignore_errors=True)
         raise Blocked('GIT_TIMEOUT: git archive') from exc
     if process.returncode:
+        shutil.rmtree(temp, ignore_errors=True)
         raise Blocked('git archive failed: ' + process.stderr.decode('utf-8', 'replace')[:300])
-    temp = Path(tempfile.mkdtemp(prefix='teseo-tree-'))
     try:
-        with tarfile.open(fileobj=io.BytesIO(process.stdout)) as archive:
-            for member in archive:
-                path = PurePosixPath(member.name)
-                if not member.isfile() or path.is_absolute() or '..' in path.parts:
-                    continue
-                dest = temp.joinpath(*path.parts)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(archive.extractfile(member).read())
+        if not process.stdout or not any(process.stdout):
+            return temp
+        try:
+            with tarfile.open(fileobj=io.BytesIO(process.stdout)) as archive:
+                for member in archive:
+                    path = PurePosixPath(member.name)
+                    if not member.isfile() or path.is_absolute() or '..' in path.parts:
+                        continue
+                    dest = temp.joinpath(*path.parts)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(archive.extractfile(member).read())
+        except tarfile.TarError as exc:
+            raise Blocked(f'BAD_ARCHIVE: {exc}') from exc
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
@@ -708,8 +726,13 @@ class Graph:
             scripts, self.unimported = self.entrypoints_given, []
         elif tree is not None:
             cache = getattr(self, '_cache', None) or {}
-            scripts = [f for f in tops if f.endswith('.py') and (PurePosixPath(f).name in PY_SCRIPTS
-                       or has_main_guard(f, tree, cache))]
+            py_tops = [f for f in tops if f.endswith('.py')]
+            other_tops = [f for f in tops if not f.endswith('.py')]
+            py_scripts = [f for f in py_tops if PurePosixPath(f).name in PY_SCRIPTS
+                          or has_main_guard(f, tree, cache)]
+            # Only apply the Python __main__ heuristic to Python modules so a lone
+            # helper script never hijacks non-Python entrypoints in mixed repos.
+            scripts = sorted(other_tops + (py_scripts or py_tops)) if other_tops else py_scripts
             # A Python module with no main guard that nothing imports is public API or dead
             # code: it is no user of anything, so it does not dilute the ratios.
             self.unimported = [f for f in tops if f not in scripts]

@@ -11,7 +11,8 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - Máquina del tiempo de Git, worktrees de referencia/refactor, historia y diagnóstico.
 - Discovery pasivo sin lanzar herramientas externas detectadas; lectura confinada que declara su nivel de confinamiento.
 - Git guard resistente a fsmonitor, hooks y filtros (`clean`/`smudge`/`process`) configurados en el repositorio; matcher de rutas por componentes. Los comandos que pintan parches llevan `--no-ext-diff --no-textconv`.
-- Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** conservando modo y dueño, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image.
+- Runner acotado POSIX `teseo_runner.py`: escritura atómica de **archivo existente** (`WRITE`) conservando modo y dueño, creación exclusiva opt-in de archivos nuevos (`CREATE`, p. ej. en greenfield preventivo) sin sobrescribir, control de versión/hash, autorización con expiración, registro PREPARED/COMMITTED/RECOVER, y recuperación del before-image (o eliminación verificada por SHA-256 en `CREATE`).
+- Gestor oficial de estado `teseo_state.py`: inicialización de run, registro validado de eventos encadenados (`event`, bloqueando auto-certificación del evaluador), veredictos ligados por SHA-256 a archivo externo (`record-verdict`), inventario (`upsert-piece`), snapshot (`update-state`), avance de contrato tras `GATE PASS` (`advance-contract`) y espejo sólo lectura verificado (`sync-mirror`).
 - Verificación independiente *conceptual* de invariantes observados y validación estructural de Evidence Graph.
 - Varios agentes en worktrees paralelos: el kernel se deriva de los imports del repo (módulos a los que llega (casi) todo punto de entrada, umbral 0,9); por cambio, criticidad, span y trazas, y si dejaría el programa sin arrancar. Lo que el escaneo no ve se mide, no se oculta. Para otros lenguajes (C#, Java, Go, Rust…) hace de lector `devcicm/code-graph`, que Teseo importa o ejecuta de forma opt-in. Con eso sale el orden de integración, con simulación de conflictos; cada lote se compila y se verifica antes de reanclar a los demás.
 - Aserciones del código: inventario por lenguaje, qué flag puede apagarlas en ejecución, y qué se puede tocar de ellas en un refactor puro.
@@ -22,7 +23,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 
 ## Contrato verificable de versión y propósito
 
-- **Release candidato:** `2.5.1-rc.1`, fuente única `VERSION.json`. Añade el quinto mandato (paridad de modos y canales, oráculo degradado, comprobar antes de corregir, alcance de la verificación, ejecución sobre copias y redacción del reporte) como procedimiento documentado en `references/paridad-de-modos-y-redaccion.md`; no cambia el protocolo, el runner, el guard ni el catálogo. La última versión estable sigue siendo `2.5.0` hasta que se acepte el candidato.
+- **Release candidato:** `2.5.1-rc.1`, fuente única `VERSION.json`. Añade el quinto mandato (paridad de modos y canales, oráculo degradado, comprobar antes de corregir, alcance de la verificación, ejecución sobre copias y redacción del reporte) en `references/paridad-de-modos-y-redaccion.md`, junto con el endurecimiento del modo greenfield preventivo: creación opt-in `CREATE` en `teseo_runner.py`, gestor oficial `teseo_state.py`, corroboración externa `--evaluator-dir` y cierres/compuertas más estrictos; conserva el protocolo `teseo-v2.5` y el catálogo de 77 criterios. La última versión estable sigue siendo `2.5.0` hasta que se acepte el candidato.
 - **Release estable anterior:** `2.5.0`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
 - **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
@@ -53,9 +54,11 @@ scripts/
   git_guard.py              # identidad Git; no sandbox
   teseo_runner.py           # primitivas de edición y recuperación acotadas
   verify_invariants.py      # comparadores de invariantes observados
+  contract_check.py         # contratos productor-consumidor (API, endpoint, controlador, HTML y BD)
   evidence_graph.py         # esquema / relaciones de evidencia
   version_audit.py          # contrato de versión/propósito de la skill
-  process_trace.py          # valida la traza del proceso y el inventario de piezas
+  process_trace.py          # valida la traza del proceso y el inventario de piezas (solo lectura)
+  teseo_state.py            # CLI validado para escribir traza, inventario, RUN-STATE, contrato y espejo
   gate_runner.py            # compuerta ejecutable bajo contrato (argv del coordinador)
   telemetry.py              # importa spans OTel: aristas de runtime, flujos por cambio
   runtime_probe.py          # alias heredado; pasivo salvo --node / --sqlite-db

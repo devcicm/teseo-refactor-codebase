@@ -20,17 +20,19 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import check_contract, Blocked
-from path_policy import components, Denied
+from path_policy import components, is_link_or_junction, Denied
 from teseo_runner import (acquire_lock, acquire_worktree_lock, append_ledger, load_contract,
                           now, read_ledger)
 
 MAX_LOG = 1_000_000  # bytes kept per command output; the full output is hashed
 COMMAND_TIMEOUT = (1, 3600)
+GATE_NAME = re.compile(r'^[A-Za-z0-9._-]+$')
 
 
 def load_gate(c):
@@ -50,7 +52,7 @@ def load_gate(c):
         argv = command.get('argv')
         timeout = command.get('timeout')
         cwd = command.get('cwd', '.')
-        if not isinstance(name, str) or not name or name in names:
+        if not isinstance(name, str) or not GATE_NAME.fullmatch(name) or name in names:
             raise Blocked('BAD_GATE_NAME')
         names.add(name)
         if (not isinstance(argv, list) or not argv
@@ -68,10 +70,25 @@ def load_gate(c):
 
 
 def gate_path(worktree, cwd):
-    """The directory a command runs in: the worktree itself or a canonical subpath."""
+    """The directory a command runs in: the worktree itself or a confined canonical subpath.
+
+    Refuses symlinks/junctions on any component and verifies the resolved path
+    stays inside worktree so a committed symlink cannot escape the repo.
+    """
+    wt_resolved = Path(worktree).resolve()
+    if is_link_or_junction(Path(worktree)):
+        raise Blocked('GATE_WORKTREE_SYMLINK')
     if cwd == '.':
-        return worktree
-    return worktree.joinpath(*components(cwd))
+        return wt_resolved
+    current = wt_resolved
+    for part in components(cwd):
+        current = current / part
+        if is_link_or_junction(current):
+            raise Blocked(f'GATE_CWD_SYMLINK: {cwd}')
+    resolved = current.resolve()
+    if resolved != wt_resolved and not resolved.is_relative_to(wt_resolved):
+        raise Blocked(f'GATE_CWD_OUTSIDE_WORKTREE: {cwd}')
+    return resolved
 
 
 def run(contract_path, plan_only=False):
@@ -79,11 +96,16 @@ def run(contract_path, plan_only=False):
     if 'GATE' not in c.get('authorizedOperations', []):
         raise Blocked('OPERATION_NOT_AUTHORIZED')
     commands = load_gate(c)
+    worktree = Path(c['repository']['refactorWorktree'])
     if plan_only:
-        # Review before execution: what would run, against which worktree. Nothing else.
+        # Parity with run: verify preflight identity and confined cwds without executing.
+        check_contract(c, 'preflight')
+        for command in commands:
+            directory = gate_path(worktree, command['cwd'])
+            if not directory.is_dir():
+                raise Blocked(f"GATE_CWD_MISSING: {command['cwd']}")
         return {'status': 'PLAN', 'worktree': c['repository']['refactorWorktree'], 'commands': commands}
     state = Path(c['stateDir']).resolve()
-    worktree = Path(c['repository']['refactorWorktree'])
     lock_fd = acquire_lock(state)
     gate_fd = None
     try:
@@ -91,12 +113,18 @@ def run(contract_path, plan_only=False):
         # LOCK_TIMEOUT and then get BLOCKED; nobody compiles over a moving tree.
         gate_fd = acquire_worktree_lock(c['repository']['gitDir'])
         check_contract(c, 'preflight')
-        _, _, head = read_ledger(state)
+        ledger_rows, _, head = read_ledger(state)
+        gate_seq = sum(1 for r in ledger_rows if r.get('op') == 'GATE') + 1
         results = []
         for number, command in enumerate(commands, 1):
             started = time.monotonic()
             entry = {'name': command['name'], 'argv': command['argv']}
-            directory = gate_path(worktree, command['cwd'])
+            try:
+                directory = gate_path(worktree, command['cwd'])
+            except Blocked as exc:
+                entry.update(result='BLOCKED', reason=str(exc))
+                results.append(entry)
+                continue
             if not directory.is_dir():
                 entry.update(result='BLOCKED', reason='GATE_CWD_MISSING')
                 results.append(entry)
@@ -107,10 +135,11 @@ def run(contract_path, plan_only=False):
                 duration = round(time.monotonic() - started, 3)
                 output = (process.stdout or b'') + (process.stderr or b'')
                 digest = hashlib.sha256(output).hexdigest()
-                log = state / f"gate-{number:02d}-{command['name']}.log"
-                descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                log = state / f"gate-r{gate_seq:03d}-{number:02d}-{command['name']}.log"
+                descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 try:
                     os.write(descriptor, output[:MAX_LOG])
+                    os.fsync(descriptor)
                 finally:
                     os.close(descriptor)
                 entry.update(result='PASS' if process.returncode == 0 else 'FAIL',
@@ -118,19 +147,34 @@ def run(contract_path, plan_only=False):
                              log=log.name, sha256=digest, bytes=len(output))
             except subprocess.TimeoutExpired:
                 entry.update(result='BLOCKED', reason=f'GATE_TIMEOUT after {command["timeout"]}s')
+            except OSError as exc:
+                entry.update(result='BLOCKED', reason=f'GATE_EXEC_ERROR: {exc}')
             results.append(entry)
-        overall = ('BLOCKED' if any(r['result'] == 'BLOCKED' for r in results)
+        postflight_error = None
+        try:
+            check_contract(c, 'postflight')
+        except Blocked as exc:
+            postflight_error = str(exc)
+        overall = ('BLOCKED' if postflight_error or any(r['result'] == 'BLOCKED' for r in results)
                    else 'FAIL' if any(r['result'] == 'FAIL' for r in results) else 'PASS')
-        head = append_ledger(state, {'runId': c['runId'], 'stepId': 'GATE', 'op': 'GATE',
-                                     'result': overall,
-                                     'commands': [{'name': r['name'], 'result': r['result'],
-                                                   'exit': r.get('exit'), 'duration': r.get('duration')}
-                                                  for r in results],
-                                     'baselineCommit': c['repository'].get('baselineCommit'),
-                                     'timestamp': now()}, head)
-        return {'status': overall, 'commands': results, 'ledgerHead': head,
-                'baseline': c['repository'].get('baselineCommit'),
-                'note': 'the baseline never moves here: advancing it is the coordinator decision after PASS'}
+        ledger_entry = {'runId': c['runId'], 'stepId': 'GATE', 'op': 'GATE',
+                        'result': overall,
+                        'commands': [{'name': r['name'], 'result': r['result'],
+                                      'exit': r.get('exit'), 'duration': r.get('duration'),
+                                      'log': r.get('log'), 'sha256': r.get('sha256')}
+                                     for r in results],
+                        'baselineCommit': c['repository'].get('baselineCommit'),
+                        'lastVerifiedCommit': c['repository'].get('lastVerifiedCommit'),
+                        'timestamp': now()}
+        if postflight_error:
+            ledger_entry['postflightError'] = postflight_error
+        head = append_ledger(state, ledger_entry, head)
+        response = {'status': overall, 'commands': results, 'ledgerHead': head,
+                    'baseline': c['repository'].get('baselineCommit'),
+                    'note': 'the baseline never moves here: advancing it is the coordinator decision after PASS'}
+        if postflight_error:
+            response['postflightError'] = postflight_error
+        return response
     finally:
         if gate_fd is not None:
             os.close(gate_fd)

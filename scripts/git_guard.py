@@ -87,7 +87,14 @@ def identity(root):
     git_dir = Path(git(root, 'rev-parse', '--absolute-git-dir')).resolve()
     git_common = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')).resolve()
     branch = git(root, 'symbolic-ref', '-q', 'HEAD', ok=False)
-    oid = git(root, 'rev-parse', '--verify', 'HEAD')
+    head_proc = git_run(root, 'rev-parse', '--verify', 'HEAD')
+    if head_proc.returncode != 0:
+        if branch:
+            return dict(worktree=str(git_root), gitDir=str(git_dir),
+                        gitCommonDir=str(git_common), branch=branch,
+                        HEAD=None, detached=False, unborn=True)
+        raise Blocked(f'git rev-parse failed: {head_proc.stderr.decode(errors="replace")[:300]}')
+    oid = head_proc.stdout.decode('utf-8', errors='replace').strip()
     return dict(worktree=str(git_root), gitDir=str(git_dir),
                 gitCommonDir=str(git_common), branch=branch,
                 HEAD=oid, detached=not bool(branch))
@@ -199,6 +206,8 @@ def check_contract(contract, mode, target=None):
     if not root.is_absolute():
         raise Blocked('NON_ABSOLUTE_WORKTREE')
     actual = identity(root)
+    if actual.get('unborn') or not actual.get('HEAD'):
+        raise Blocked('UNBORN_HEAD: create an initial baseline commit before opening a contract')
     expected = {
         'worktree': str(root.resolve()),
         'gitDir': str(Path(repo['gitDir']).resolve()),
@@ -239,6 +248,8 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     inp = sub.add_parser('inspect', help='read-only worktree identity/status')
     inp.add_argument('--repo', required=True)
+    inp.add_argument('--require-clean', action='store_true',
+                     help='fail with BLOCKED:REPO_NOT_CLEAN if any tracked or untracked changes exist')
     for name in ('preflight', 'postflight'):
         p = sub.add_parser(name, help='detect drift with trusted external contract (read-only)')
         p.add_argument('--contract', required=True)
@@ -248,7 +259,11 @@ def main():
         if args.cmd == 'inspect':
             root = Path(args.repo)
             gitlinks = gitlink_paths(root)
-            result = {'identity': identity(root), 'dirtyTrackedAndUntracked': status_paths(root),
+            dirty = status_paths(root)
+            if args.require_clean and dirty:
+                raise Blocked('REPO_NOT_CLEAN: ' + json.dumps(dirty, ensure_ascii=False))
+            result = {'identity': identity(root), 'dirtyTrackedAndUntracked': dirty,
+                      'clean': not dirty,
                       'note': 'No repo-provided fsmonitor, hooks or filters executed'}
             if gitlinks:
                 result['submodules'] = sorted(gitlinks)

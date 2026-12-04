@@ -24,10 +24,12 @@ permite avanzar. Quien ejecuta no certifica su propio trabajo.
   un driver que se ejecuta al generar el parche. `diff.external=false` y
   `GIT_EXTERNAL_DIFF=0` no lo evitan, hacen fallar al diff.
 - `scripts/teseo_runner.py`: primitiva acotada de sustitución atómica de **un
-  archivo regular ya existente** y recuperación del before-image, conservando el
-  modo y dueño del archivo (un ejecutable no acaba en `0600`). No permite shell
-  arbitrario, edición de `.git`, rutas escapadas, renombrados cruzados ni
-  escritura de archivos nuevos.
+  archivo regular ya existente** (`WRITE`), creación opt-in exclusiva de un
+  archivo nuevo cuando el contrato autoriza explícitamente `CREATE`, y
+  recuperación del before-image (`RECOVER`: restaura bytes/modo/dueño o elimina
+  un archivo creado sólo si el SHA-256 coincide). No permite shell arbitrario,
+  edición de `.git`, rutas escapadas ni renombrados cruzados; `WRITE` nunca crea
+  archivos nuevos.
 - `scripts/path_policy.py`: matcher por componentes memoizado; una sola grafía
   por ruta. Escritura confinada POSIX `dir_fd/O_NOFOLLOW`, sin seguir enlaces
   simbólicos. La lectura ofrece dos niveles y los declara en `CONFINEMENT`:
@@ -111,9 +113,52 @@ Uso condicionado al contrato confiable:
 ```bash
 python scripts/teseo_runner.py write --contract /control/run.json \
   --intent /control/intent.json --content-file /control/contenido-nuevo
+python scripts/teseo_runner.py create --contract /control/run.json \
+  --intent /control/intent-create.json --content-file /control/contenido-nuevo
 python scripts/teseo_runner.py recover --contract /control/run.json \
   --intent /control/intent.json
 ```
+
+### Creación controlada de archivos nuevos (`CREATE`, opt-in)
+
+Para proyectos en modo greenfield preventivo o pasos autorizados que crean un
+módulo nuevo, el coordinador puede añadir `"CREATE"` a `authorizedOperations`.
+`WRITE` sigue rechazando archivos inexistentes (`NEW_FILES_NOT_SUPPORTED`).
+
+- El intent de `CREATE` omite `expectedBeforeSha256` (o lo fija en `null`);
+  enviar un hash previo en `create` responde `CREATE_EXPECTS_NO_BEFORE`.
+- Puede incluir `"mode"` (entero octal con lectura para el dueño, sin bits
+  especiales; por defecto `0o644`).
+- Si faltan directorios padres dentro del alcance, se crean confinados bajo
+  `dir_fd + O_NOFOLLOW`; si el archivo ya existe (o es un symlink/directorio),
+  responde `TARGET_ALREADY_EXISTS` y no sobrescribe nada.
+- Respeta `dependsOn`, `stepApproval: "coordinator"`, locks duales y cadena de
+  ledger (`created: true`, `backupName: null`).
+- `RECOVER` de un paso `CREATE` borra el archivo únicamente si su contenido en
+  disco sigue coincidiendo con `expectedAfter`; si se modificó fuera del paso,
+  responde `SOURCE_CONTENT_DRIFT`.
+
+### Gestión oficial del estado (`scripts/teseo_state.py`)
+
+Para evitar scripts ad-hoc que manipulen `TRACE-LEDGER.jsonl`,
+`INVENTARIO-PIEZAS.jsonl`, `RUN-STATE.json` o `RUN-CONTRACT.json`, usa
+`scripts/teseo_state.py` (compañero de escritura del validador de sólo lectura
+`scripts/process_trace.py`):
+
+- `init-run`: crea `TRACE-LEDGER.jsonl` (`RUN_START`), `INVENTARIO-PIEZAS.jsonl`
+  y `RUN-STATE.json` validados antes de escribir.
+- `event`: anexa un evento encadenado con timestamp UTC monótono y validación
+  previa. **Bloquea `EVAL_VERDICT` y `role=evaluator`** para impedir
+  auto-certificaciones casuales.
+- `record-verdict`: registra `EVAL_VERDICT` ligado por `verdictFile` +
+  `verdictSha256` a un archivo externo fuera de `stateDir` y del worktree.
+- `upsert-piece` / `update-state`: validan inventario y snapshot contra la traza
+  viva antes de reemplazar atómicamente.
+- `advance-contract`: actualiza `lastVerifiedCommit` sólo tras verificar la
+  cadena del ledger y un último `GATE` en `PASS`.
+- `sync-mirror`: copia artefactos canónicos a un espejo visible (p. ej. de WSL
+  ext4 al escritorio de Windows) verificando SHA-256 byte a byte y declarando
+  `authoritative: false`.
 
 La sustitución exige coincidencia del contenido original por SHA-256. El
 estado `PREPARED` y el before-image se almacenan **antes** de sustituir el
@@ -226,10 +271,11 @@ el run (`references/evaluacion-y-observabilidad.md`).
 
 ## 4. Limitaciones abiertas y restricciones de v2.5
 
-1. Este runner admite únicamente archivos **existentes y regulares** en POSIX.
-   `git add/commit`, nuevas rutas, reestructuración multiarchivo y cambios
-   externos siguen en modo plan/documentación; deben pasar por un runner
-   expandido con atomicidad a nivel de paso, no por operaciones no supervisadas.
+1. Este runner admite únicamente operaciones de un archivo por paso en POSIX:
+   `WRITE` sobre archivos regulares existentes y `CREATE` opt-in (cuando el
+   contrato lo autoriza explícitamente) para archivos nuevos sin sobrescribir.
+   `git add/commit`, borrados permanentes, reestructuración multiarchivo y
+   cambios externos siguen fuera del runner y requieren coordinación explícita.
 2. El runner toma dos locks POSIX locales: uno sobre el ledger (`stateDir`) y
    otro sobre el directorio git del worktree. Así, dos coordinadores con
    ledgers distintos sobre el mismo worktree se excluyen entre sí

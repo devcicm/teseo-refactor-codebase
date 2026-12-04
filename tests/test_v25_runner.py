@@ -553,6 +553,155 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(Blocked, 'UNSUPPORTED_PLATFORM'):
                 self.write()
 
+    def make_create_intent(self, target, step='C1', after=b'new content\n', mode=None, depends=None, before=None):
+        intent = {'runId': 'RUN-TEST', 'stepId': step, 'target': target,
+                  'expectedAfterSha256': runner.sha(after)}
+        if before is not None:
+            intent['expectedBeforeSha256'] = before
+        if mode is not None:
+            intent['mode'] = mode
+        if depends is not None:
+            intent['dependsOn'] = depends
+        self.intent.write_text(json.dumps(intent))
+        self.content.write_bytes(after)
+
+    def create(self):
+        return runner.run(self.contract_path, self.intent, self.content, create=True)
+
+    def test_create_is_opt_in_and_write_still_rejects_new_files(self):
+        # Without CREATE in authorizedOperations, CREATE is blocked.
+        self.make_create_intent('src/brand_new.txt')
+        with self.assertRaisesRegex(Blocked, 'OPERATION_NOT_AUTHORIZED'):
+            self.create()
+        # Even when CREATE is authorized, WRITE still refuses new files.
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'])
+        self.make_intent('src/brand_new.txt', step='W1', before=b'', after=b'new')
+        with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
+            self.write()
+        self.intent.write_text(json.dumps({'runId': 'RUN-TEST', 'stepId': 'W2', 'target': 'src/brand_new.txt',
+                                           'expectedBeforeSha256': None,
+                                           'expectedAfterSha256': runner.sha(b'new')}))
+        self.content.write_bytes(b'new')
+        with self.assertRaisesRegex(Blocked, 'NEW_FILES_NOT_SUPPORTED'):
+            self.write()
+        self.assertFalse((self.ref / 'src' / 'brand_new.txt').exists())
+
+    def test_create_creates_nested_dirs_and_recovers_by_unlinking(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['src/**', 'pkg/**']})
+        self.make_create_intent('pkg/nested/mod.py', step='C1', after=b'def f():\n    return 1\n')
+        res = self.create()
+        self.assertEqual((res['status'], res.get('created')), ('APPLIED', True))
+        created_file = self.ref / 'pkg' / 'nested' / 'mod.py'
+        self.assertEqual(created_file.read_bytes(), b'def f():\n    return 1\n')
+        self.assertEqual(mode_of(created_file), runner.DEFAULT_CREATE_MODE)
+        # Idempotent retry returns ALREADY_APPLIED.
+        self.assertEqual(self.create()['status'], 'ALREADY_APPLIED')
+        # Recover removes the created file when content matches.
+        rec = self.write(recover=True)
+        self.assertEqual((rec['status'], rec.get('removed'), rec['sha256']), ('RECOVERED', True, None))
+        self.assertFalse(created_file.exists())
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_RECOVERED')
+        with self.assertRaisesRegex(Blocked, 'STEP_ALREADY_RECOVERED'):
+            self.create()
+
+    def test_create_never_overwrites_existing_or_symlink_and_rejects_drift_on_recover(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['src/**']})
+        # Existing file must never be overwritten by CREATE.
+        self.make_create_intent('src/one.txt', step='C1', after=b'overwrite')
+        with self.assertRaisesRegex(Blocked, 'TARGET_ALREADY_EXISTS'):
+            self.create()
+        self.assertEqual((self.ref / 'src' / 'one.txt').read_bytes(), b'before')
+        # Non-null expectedBeforeSha256 is rejected on CREATE.
+        self.make_create_intent('src/fresh.txt', step='C2', before=runner.sha(b'x'))
+        with self.assertRaisesRegex(Blocked, 'CREATE_EXPECTS_NO_BEFORE'):
+            self.create()
+        # Recover refuses to unlink a created file that drifted outside the step.
+        self.make_create_intent('src/fresh.txt', step='C3', after=b'v1')
+        self.assertEqual(self.create()['status'], 'APPLIED')
+        (self.ref / 'src' / 'fresh.txt').write_bytes(b'modified externally')
+        with self.assertRaisesRegex(Blocked, 'SOURCE_CONTENT_DRIFT'):
+            self.write(recover=True)
+        self.assertEqual((self.ref / 'src' / 'fresh.txt').read_bytes(), b'modified externally')
+
+    def test_create_respects_mode_step_approval_and_depends_on(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            stepApproval='coordinator',
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['src/**']})
+        # Bad mode (special bits or group/other write) is rejected.
+        for bad_mode in (0o4755, 0o777, 0o666):
+            self.make_create_intent('src/tool.sh', step='C1', after=SH_NEW, mode=bad_mode)
+            self.write_approvals({'runId': 'RUN-TEST', 'stepId': 'C1', 'target': 'src/tool.sh',
+                                  'expectedAfterSha256': runner.sha(SH_NEW), 'mode': bad_mode})
+            with self.assertRaisesRegex(Blocked, 'INVALID_CREATE_MODE'):
+                self.create()
+        # Missing dependency blocks before approval/creation.
+        self.make_create_intent('src/tool.sh', step='C1', after=SH_NEW, mode=0o755,
+                                depends=['RUN-TEST/S0'])
+        with self.assertRaisesRegex(Blocked, 'DEPENDENCY_NOT_MET:RUN-TEST/S0'):
+            self.create()
+        # Without approval, CREATE is blocked.
+        self.make_create_intent('src/tool.sh', step='C2', after=SH_NEW, mode=0o755)
+        with self.assertRaisesRegex(Blocked, 'STEP_NOT_APPROVED'):
+            self.create()
+        # Approval without explicit mode only authorizes default 0o644, never 0o755.
+        self.write_approvals({'runId': 'RUN-TEST', 'stepId': 'C2', 'target': 'src/tool.sh',
+                              'expectedAfterSha256': runner.sha(SH_NEW)})
+        with self.assertRaisesRegex(Blocked, 'STEP_NOT_APPROVED'):
+            self.create()
+        # With approval binding mode 0o755, CREATE succeeds and honors mode 0o755.
+        self.write_approvals({'runId': 'RUN-TEST', 'stepId': 'C2', 'target': 'src/tool.sh',
+                              'expectedAfterSha256': runner.sha(SH_NEW), 'op': 'CREATE', 'mode': 0o755})
+        res = self.create()
+        self.assertEqual((res['status'], res['approval'], res['created']), ('APPLIED', 'coordinator', True))
+        self.assertEqual(mode_of(self.ref / 'src' / 'tool.sh'), 0o755)
+        # Idempotent retry with a different mode must be rejected, not ALREADY_APPLIED.
+        self.make_create_intent('src/tool.sh', step='C2', after=SH_NEW, mode=0o644)
+        with self.assertRaisesRegex(Blocked, 'DUPLICATE_STEP_DIFFERENT_INTENT'):
+            self.create()
+
+    def test_create_interrupted_before_file_closes_as_already_at_baseline(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['src/**']})
+        runner.append_ledger(self.state, {'runId': 'RUN-TEST', 'stepId': 'C9',
+                                          'op': 'PREPARED', 'created': True, 'target': 'src/ghost.txt',
+                                          'expectedBefore': None,
+                                          'expectedAfter': runner.sha(b'ghost'),
+                                          'backupName': None, 'mode': 0o644})
+        self.make_create_intent('src/ghost.txt', step='C9', after=b'ghost')
+        with self.assertRaisesRegex(Blocked, 'INTERRUPTED_STEP_REQUIRES_RECOVERY'):
+            self.create()
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_AT_BASELINE')
+        self.assertFalse((self.ref / 'src' / 'ghost.txt').exists())
+
+    def test_create_recover_cleans_empty_parent_dirs_and_handles_missing_parent(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['pkg/**']})
+        self.make_create_intent('pkg/nested/deep/mod.py', step='C10', after=b'x = 1\n')
+        self.assertEqual(self.create()['status'], 'APPLIED')
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.assertFalse((self.ref / 'pkg').exists())  # empty created dirs were pruned
+        # Interrupted CREATE whose parent dir is already gone still closes cleanly.
+        runner.append_ledger(self.state, {'runId': 'RUN-TEST', 'stepId': 'C11',
+                                          'op': 'PREPARED', 'created': True, 'target': 'pkg/gone/f.py',
+                                          'expectedBefore': None,
+                                          'expectedAfter': runner.sha(b'y'),
+                                          'backupName': None, 'mode': 0o644},
+                             runner.read_ledger(self.state)[2])
+        self.make_create_intent('pkg/gone/f.py', step='C11', after=b'y')
+        self.assertEqual(self.write(recover=True)['status'], 'ALREADY_AT_BASELINE')
+
+    def test_recovered_step_no_longer_satisfies_depends_on(self):
+        self.patch_contract(authorizedOperations=['WRITE', 'CREATE', 'RECOVER'],
+                            scope={'segment': 'SEG-GF', 'allowedPaths': ['src/**']})
+        self.make_create_intent('src/dep.txt', step='C1', after=b'dep')
+        self.assertEqual(self.create()['status'], 'APPLIED')
+        self.assertEqual(self.write(recover=True)['status'], 'RECOVERED')
+        self.make_intent('src/one.txt', step='W2', depends=['RUN-TEST/C1'])
+        with self.assertRaisesRegex(Blocked, 'DEPENDENCY_NOT_MET:RUN-TEST/C1'):
+            self.write()
+
 
 if __name__ == '__main__':
     unittest.main()

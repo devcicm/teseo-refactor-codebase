@@ -35,8 +35,8 @@
     {
       "id": "REGISTRO",
       "nombre": "Evidencia del proceso fragil, incompleta o falsa",
-      "prevencion": "Ledger y traza encadenados por hash; ledgerHead fijado fuera; toda cifra de un informe medida, no recordada; el inventario exige estante a toda pieza existente.",
-      "ejemplo": "VALIDACION decia 29/29 cuando la suite tenia 36; una linea truncada dejaba el ledger ilegible para siempre."
+      "prevencion": "Ledger y traza encadenados por hash; ledgerHead fijado fuera; usar teseo_state.py en vez de scripts ad-hoc; toda cifra de un informe medida, no recordada; el inventario exige estante a toda pieza existente y coherencia de fases contra la traza.",
+      "ejemplo": "VALIDACION decia 29/29 cuando la suite tenia 36; una linea truncada dejaba el ledger ilegible para siempre; en piloto greenfield se escribieron 4 scripts ad-hoc con fases 2-5 ausentes de la traza."
     },
     {
       "id": "CONTRATO",
@@ -65,8 +65,8 @@
     {
       "id": "PROCESO",
       "nombre": "El flujo mismo falla: falta de evidencia, verificacion o orden",
-      "prevencion": "EVALUADOR externo por fase y sprint; gates en fronteras, nunca por paso; re-derivacion en vez de confianza; toda pieza con estante y ubicacion.",
-      "ejemplo": "gobernanza exigia un verificador independiente que no existia como papel; el reporte citaba CI remoto 'por verificar' estando en verde."
+      "prevencion": "EVALUADOR externo en directorio separado corroborado por SHA-256 (--evaluator-dir y record-verdict); gates en fronteras, nunca por paso; re-derivacion en vez de confianza; CREATE explicito para archivos nuevos en greenfield; toda pieza con estante y ubicacion.",
+      "ejemplo": "gobernanza exigia un verificador independiente que no existia como papel; en piloto greenfield un mismo script de cierre emitio EVAL_VERDICT con role=evaluator y 0 OPER."
     },
     {
       "id": "DOCUMENTACION",
