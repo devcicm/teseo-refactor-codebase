@@ -114,6 +114,16 @@ Se midieron y **no** se confirmaron; no se modificó nada por su causa.
 
 ## Límites / NO VERIFICADO
 
+- El paquete instalado no pasa su propia verificación. En
+  `~/.claude/skills/refactor-codebase`, `version_audit.py --self-check`
+  responde `METADATA_UNREADABLE:FileNotFoundError` y fallan cuatro tests de
+  `test_version_audit` (`test_self_consistency`,
+  `test_detects_changed_declared_version`, `test_package_ships_every_reference_file`
+  y `test_self_check_verifies_guard_protocols_by_behaviour`): necesitan
+  `README.md` y el empaquetador, que no viajan en el paquete. Es preexistente;
+  la skill instalada antes de este cambio fallaba en los mismos cuatro. Los
+  tres tests de `test_v25_native_state` pasan también desde la ubicación
+  instalada. Hallazgo H9 de `AUDITORIA-DE-VERSIONADO.md`.
 - No se ejecutó la suite en contenedor ni en macOS, y no se ejecutó el CI: los
   commits de esta validación no se han publicado.
 - No se volvió a medir `CREATE` sobre `/mnt/c` sin `metadata`

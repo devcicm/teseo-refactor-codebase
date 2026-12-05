@@ -198,6 +198,7 @@ en `~/.claude/skills/refactor-codebase` y el plan
 | H6 | La partición Windows/WSL no documentaba el preflight medido, qué corre en cada lado ni el riesgo de construir comandos entre shells | ENTORNO | cerrado | `adopcion-y-estado.md` §6.1–6.3; catálogo: tipo `COMANDO` y ejemplos en `ENTORNO` |
 | H7 | Un proyecto nativo de Windows cuyo oráculo sólo corre en Windows quedaba en `BLOCKED` sin salida definida | PROCESO | cerrado como procedimiento | `adopcion-y-estado.md` §6.4–6.5: vía particionada y modo `CUSTODIA_GIT_AUTORIZADA` (`DOCUMENTED_PROCEDURE`) |
 | H8 | El «Flujo Windows + WSL» estaba intercalado en el párrafo de cierre del onboarding greenfield | DOCUMENTACION | cerrado | movido al §6 con su texto intacto |
+| H9 | Fuera del clon, el paquete instalado no pasa su propia verificación: `version_audit.py --self-check` responde `METADATA_UNREADABLE:FileNotFoundError` y fallan cuatro tests de `test_version_audit`, porque el paquete no incluye `README.md` ni el empaquetador | HERRAMIENTA | **abierto** (preexistente) | registrado aquí y en `docs/VALIDACION-v2.5.1.md`; remediación propuesta abajo, sin corregir en estos cambios |
 
 **Evidencia:**
 
@@ -216,6 +217,16 @@ en `~/.claude/skills/refactor-codebase` y el plan
 
 **Riesgos y remediación:**
 
+- Abierto (H9, preexistente): en `~/.claude/skills/refactor-codebase`,
+  `version_audit.py --self-check` responde `FAIL` y fallan
+  `test_self_consistency`, `test_detects_changed_declared_version`,
+  `test_package_ships_every_reference_file` y
+  `test_self_check_verifies_guard_protocols_by_behaviour`. Los cuatro necesitan
+  `README.md` o `crear_skill_refactor_v2.5.py`, que no viajan en el paquete; la
+  skill instalada antes de estos cambios fallaba en los mismos cuatro.
+  Remediación propuesta, en un changeset aparte: omitir esos cuatro tests con
+  motivo cuando falta el repositorio y hacer que `--self-check` declare su
+  alcance fuera del clon en lugar de fallar.
 - Abierto: escalones (b) y (c) de la vía particionada y del modo autorizado.
   Remediación: primer uso real en un worktree desechable con el titular.
 - Abierto: del plan de etapas 3–5 no consta evidencia documentada de los tres
