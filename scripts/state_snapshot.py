@@ -58,9 +58,11 @@ def _inspect_sqlite(path: Path) -> dict:
         for name, ddl in rows:
             qname = '"' + name.replace('"', '""') + '"'
             count = cur.execute(f'SELECT COUNT(*) FROM {qname}').fetchone()[0]
-            # Deterministic content digest over ordered rows
+            cols = cur.execute(f'PRAGMA table_info({qname})').fetchall()
+            order_clause = ', '.join(str(i) for i in range(1, len(cols) + 1)) if cols else '1'
+            # ORDER BY column positions works for both regular and WITHOUT ROWID tables.
             h = hashlib.sha256()
-            for row in cur.execute(f'SELECT * FROM {qname} ORDER BY rowid'):
+            for row in cur.execute(f'SELECT * FROM {qname} ORDER BY {order_clause}'):
                 h.update(json.dumps(list(row), ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
                 h.update(b'\n')
             tables[name] = {
@@ -68,7 +70,12 @@ def _inspect_sqlite(path: Path) -> dict:
                 'rowCount': count,
                 'rowsSha256': h.hexdigest(),
             }
-        return tables
+        obj_rows = cur.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index','view','trigger') "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ).fetchall()
+        objects = {f'{otype}:{oname}': (osql or '') for otype, oname, osql in obj_rows}
+        return {'tables': tables, 'objects': objects}
     finally:
         conn.close()
 
@@ -95,7 +102,7 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         dst_conn.close()
         src_conn.close()
 
-    tables = _inspect_sqlite(out_db)
+    inspected = _inspect_sqlite(out_db)
     snap_sha = _sha256_file(out_db)
     meta = {
         'version': SNAPSHOT_VERSION,
@@ -103,7 +110,8 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         'sourceDb': str(src_path),
         'snapshotDb': str(out_db),
         'snapshotSha256': snap_sha,
-        'tables': tables,
+        'tables': inspected['tables'],
+        'objects': inspected['objects'],
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return {'status': 'VERIFIED', 'action': 'capture', 'meta': meta}
@@ -115,7 +123,10 @@ def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
     if meta.get('version') != SNAPSHOT_VERSION:
         raise SnapshotError('BAD_SNAPSHOT_META_VERSION')
     expected_tables = meta.get('tables', {})
-    current_tables = _inspect_sqlite(target)
+    expected_objects = meta.get('objects', {})
+    inspected = _inspect_sqlite(target)
+    current_tables = inspected['tables']
+    current_objects = inspected['objects']
 
     diffs: list[str] = []
     for name in sorted(set(expected_tables) | set(current_tables)):
@@ -131,6 +142,13 @@ def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
                 diffs.append(f'ROW_COUNT_DRIFT:{name}:before={exp["rowCount"]},after={cur["rowCount"]}')
             elif exp['rowsSha256'] != cur['rowsSha256']:
                 diffs.append(f'ROW_CONTENT_DRIFT:{name}')
+    for key in sorted(set(expected_objects) | set(current_objects)):
+        if key not in current_objects:
+            diffs.append(f'OBJECT_DROPPED:{key}')
+        elif key not in expected_objects:
+            diffs.append(f'OBJECT_ADDED:{key}')
+        elif expected_objects[key] != current_objects[key]:
+            diffs.append(f'OBJECT_DDL_DRIFT:{key}')
     return {
         'status': 'BLOCKED' if diffs else 'VERIFIED',
         'action': 'diff',

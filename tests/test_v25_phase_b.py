@@ -50,6 +50,21 @@ class PhaseBSandboxCheckTests(unittest.TestCase):
         self.assertEqual(root_mount['status'], 'BLOCKED')
         self.assertIn('UNSAFE_ROOT_BIND_MOUNT', root_mount['problems'])
 
+        # Deep audit bypass regressions: cap-add, seccomp=unconfined, --mount root, /etc, bwrap --bind /, firejail/unshare without net=none
+        for unsafe_cmd in (
+            ['docker', 'run', '--network=none', '--cap-add=SYS_ADMIN', 'img', 'sh'],
+            ['docker', 'run', '--network=none', '--security-opt=seccomp=unconfined', 'img', 'sh'],
+            ['docker', 'run', '--network=none', '--mount', 'type=bind,source=/,target=/host', 'img', 'sh'],
+            ['docker', 'run', '--network=none', '-v', '/etc:/host_etc', 'img', 'sh'],
+            ['bwrap', '--unshare-net', '--bind', '/', '/', 'sh'],
+            ['firejail', 'sh'],
+            ['unshare', '-r', 'sh'],
+        ):
+            with self.subTest(cmd=unsafe_cmd):
+                self.assertEqual(sc.verify_argv(unsafe_cmd)['status'], 'BLOCKED')
+        self.assertEqual(sc.verify_argv(['firejail', '--net=none', 'sh'])['status'], 'VERIFIED')
+        self.assertEqual(sc.verify_argv(['unshare', '-n', '-r', 'sh'])['status'], 'VERIFIED')
+
         # Missing binary with check_binary=True -> RESOURCE_MISSING_ASK_PERMISSION
         miss = sc.verify_argv(
             ['bwrap', '--unshare-all', '--', 'true'],
@@ -193,6 +208,11 @@ class PhaseBWorktreeGuardPosixTests(unittest.TestCase):
             self.assertEqual(rel['status'], 'VERIFIED')
             c2_ok = wg.claim_files(claims_dir, str(wt2), ['app.py'])
             self.assertEqual(c2_ok['status'], 'VERIFIED')
+
+            # Invalid --baseline must fail loudly instead of silently swallowing Blocked
+            with self.assertRaises(wg.Blocked) as ctx_b:
+                wg.scan_live_collisions(repo, baseline='nonexistent-ref-xyz')
+            self.assertIn('INVALID_BASELINE_REF', str(ctx_b.exception))
 
 
 if __name__ == '__main__':

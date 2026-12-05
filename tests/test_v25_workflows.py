@@ -503,6 +503,20 @@ class WorkflowCheckTests(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertIn('BROWSER_EVIDENCE_SHA256_MISMATCH', bad.stderr)
 
+    def test_api_step_requires_method_path_and_blocks_overbroad_console_pattern(self):
+        reg = _base_registry()
+        reg['workflows'][0]['steps'][0].pop('method')
+        res = wc.validate_registry(reg)
+        self.assertEqual(res['status'], 'BLOCKED')
+        self.assertIn('auth-session.login:API_STEP_MISSING_METHOD_OR_PATH', res['problems'])
+
+        wfs = wc.validate_registry(_base_registry())['_workflows_by_id']
+        ev = _clean_browser_evidence()
+        ev['billing-charge']['allowedConsolePatterns'] = [{'pattern': 'e', 'reason': 'too short'}]
+        br = wc.validate_browser_evidence(wfs, ev)
+        self.assertEqual(br['status'], 'BLOCKED')
+        self.assertIn('billing-charge:OVERBROAD_ALLOWED_CONSOLE_PATTERN', br['problems'])
+
 
 if __name__ == '__main__':
     unittest.main()

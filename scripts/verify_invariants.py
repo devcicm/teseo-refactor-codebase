@@ -45,7 +45,12 @@ def _schema_of(value):
     if isinstance(value, str):
         return 'string'
     if isinstance(value, list):
-        return ['array', [_schema_of(v) for v in value]]
+        # Structural schema of a collection: unique element schemas (length-independent).
+        seen = {}
+        for v in value:
+            s = _schema_of(v)
+            seen[canonical(s)] = s
+        return ['array', [seen[k] for k in sorted(seen)]]
     if isinstance(value, dict):
         return {k: _schema_of(v) for k, v in sorted(value.items())}
     raise ContractError('NON_JSON_OBSERVATION')

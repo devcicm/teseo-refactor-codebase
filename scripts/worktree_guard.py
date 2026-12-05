@@ -159,8 +159,8 @@ def scan_live_collisions(repo: Path, baseline: str | None = None) -> dict:
             try:
                 diff_out = git(wt_path, 'diff', *PATCH_SAFETY, '--name-only', f'{baseline}...HEAD')
                 touched.update(line.strip() for line in diff_out.splitlines() if line.strip())
-            except Blocked:
-                pass
+            except Blocked as exc:
+                raise Blocked(f'INVALID_BASELINE_REF:{baseline}:{exc}') from exc
         sorted_touched = sorted(touched)
         per_wt[wt_path_str] = sorted_touched
         for rel in sorted_touched:

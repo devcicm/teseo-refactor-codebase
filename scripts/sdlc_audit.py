@@ -91,12 +91,24 @@ def audit_sdlc(
         p0cd_prob.append('PROJECT_ROOT_UNAVAILABLE_FOR_ENV_PROBE')
     record_phase('0C_0D', ISO_PHASES[1][1], ISO_PHASES[1][2], p0cd_status, p0cd_ev, p0cd_prob)
 
-    # Phase 0E-0G: Contract custody (RUN-CONTRACT.json)
+    # Phase 0E-0G: Contract custody (RUN-CONTRACT.json must be valid JSON with supported protocol)
     p0eg_ev, p0eg_prob = [], []
     run_contract = (state_dir / 'RUN-CONTRACT.json') if state_dir else None
     if _check_non_empty_file(run_contract):
-        p0eg_ev.append('RUN-CONTRACT.json')
-        p0eg_status = 'VERIFIED'
+        try:
+            rc_obj = json.loads(run_contract.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            rc_obj = None
+            p0eg_prob.append('INVALID_RUN_CONTRACT_JSON')
+        if isinstance(rc_obj, dict):
+            proto = rc_obj.get('protocol')
+            if proto not in ('teseo-v2.5', 'teseo-v2.4'):
+                p0eg_prob.append(f'BAD_RUN_CONTRACT_PROTOCOL:{proto}')
+            else:
+                p0eg_ev.append(f'RUN-CONTRACT.json:{proto}')
+        elif rc_obj is not None:
+            p0eg_prob.append('RUN_CONTRACT_NOT_OBJECT')
+        p0eg_status = 'BLOCKED' if p0eg_prob else 'VERIFIED'
     else:
         p0eg_prob.append('MISSING_RUN_CONTRACT')
         p0eg_status = 'BLOCKED'
@@ -150,16 +162,39 @@ def audit_sdlc(
             root=project_root,
             trace_path=trace_p,
         )
+        inv_rows, inv_torn = process_trace.read_events(inv_p)
+        inv_res = process_trace.validate_inventory(inv_rows, root=project_root)
+        try:
+            snap_obj = process_trace.load_run_state(snap_p)
+            snap_res = process_trace.validate_run_state(snap_obj, inv_rows, rows)
+        except (OSError, ValueError, process_trace.ContractError) as exc:
+            snap_res = {'status': 'BLOCKED', 'problems': [f'RUN_STATE_INVALID:{exc}']}
+
         p4_ev.append(f'trace:{t_res["status"]}')
-        if torn:
-            p4_prob.append('TRACE_TORN_TAIL')
+        p4_ev.append(f'inventory:{inv_res["status"]}')
+        p4_ev.append(f'run_state:{snap_res["status"]}')
+        if torn or inv_torn:
+            p4_prob.append('STATE_TORN_TAIL')
         if t_res['status'] == 'BLOCKED':
             p4_prob.extend(t_res.get('problems', ['TRACE_BLOCKED']))
-        p4_status = 'BLOCKED' if p4_prob else 'PARTIAL' if t_res['status'] == 'PARTIAL' else 'VERIFIED'
+        if inv_res['status'] == 'BLOCKED':
+            p4_prob.extend(inv_res.get('problems', ['INVENTORY_BLOCKED']))
+        if snap_res['status'] == 'BLOCKED':
+            p4_prob.extend(snap_res.get('problems', ['RUN_STATE_BLOCKED']))
+        p4_status = (
+            'BLOCKED' if p4_prob
+            else 'PARTIAL' if 'PARTIAL' in (t_res['status'], inv_res['status'], snap_res['status'])
+            else 'VERIFIED'
+        )
 
-        # Phase 5 checks external evaluator corroboration + AS-BUILT
+        # Phase 5 checks external evaluator corroboration (actual EVAL_VERDICT) + AS-BUILT
+        has_verdict = any(r.get('event') == 'EVAL_VERDICT' for r in rows)
         if evaluator_dir and evaluator_dir.is_dir():
             p5_ev.append(f'evaluator_dir:{evaluator_dir.name}')
+            if not has_verdict:
+                p5_prob.append('MISSING_CORROBORATED_EVAL_VERDICT')
+            elif any('UNCORROBORATED' in w or 'SELF_DECLARED' in w for w in t_res.get('warnings', [])):
+                p5_prob.append('UNCORROBORATED_EVAL_VERDICT')
         else:
             p5_prob.append('MISSING_EXTERNAL_EVALUATOR_DIR')
         if _check_non_empty_file(as_built):

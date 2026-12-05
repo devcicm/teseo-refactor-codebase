@@ -385,6 +385,8 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                     problems.append(f'{wid}.{step_id}:BAD_PATH:{path}')
                 if skind in ('api', 'controller') and not _non_empty_str(step.get('controller')):
                     problems.append(f'{wid}.{step_id}:MISSING_CONTROLLER')
+                if skind == 'api' and (not method or not path):
+                    problems.append(f'{wid}.{step_id}:API_STEP_MISSING_METHOD_OR_PATH')
                 exp_status = step.get('expectedStatus', 200 if method else None)
                 if exp_status is not None and (isinstance(exp_status, bool) or not isinstance(exp_status, int) or not 100 <= exp_status <= 599):
                     problems.append(f'{wid}.{step_id}:BAD_EXPECTED_STATUS')
@@ -538,7 +540,11 @@ def validate_browser_evidence(workflows_by_id: dict[str, dict], browser_evidence
         if isinstance(raw_allowed, list):
             for pat in raw_allowed:
                 if isinstance(pat, dict) and _non_empty_str(pat.get('pattern')) and _non_empty_str(pat.get('reason')):
-                    allowed_patterns.append(pat['pattern'])
+                    p_str = pat['pattern'].strip()
+                    if len(p_str) < 8 or p_str in ('.*', '.+', '*'):
+                        local.append('OVERBROAD_ALLOWED_CONSOLE_PATTERN')
+                    else:
+                        allowed_patterns.append(pat['pattern'])
                 else:
                     local.append('BAD_ALLOWED_CONSOLE_PATTERN')
 

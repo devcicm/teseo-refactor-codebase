@@ -35,11 +35,11 @@ JS_ROUTE_RE = re.compile(
     re.I,
 )
 FETCH_RE = re.compile(
-    r'\bfetch\s*\(\s*[\'"](/[^\'"]*)[\'"](?:\s*,\s*\{[^}]*method\s*:\s*[\'"](GET|POST|PUT|PATCH|DELETE)[\'"])?',
+    r'\bfetch\s*\(\s*([\'"`])(/[^\'"`]+)\1(?:\s*,\s*\{[^}]*method\s*:\s*([\'"`])(GET|POST|PUT|PATCH|DELETE)\3)?',
     re.I | re.S,
 )
 AXIOS_RE = re.compile(
-    r'\baxios\.(get|post|put|patch|delete)\s*\(\s*[\'"](/[^\'"]*)[\'"]',
+    r'\baxios\.(get|post|put|patch|delete)\s*\(\s*([\'"`])(/[^\'"`]+)\2',
     re.I,
 )
 HTML_INPUT_TYPE_MAP = {
@@ -101,6 +101,17 @@ def _extract_python(rel: str, text: str, routes: list[dict]):
         tree = ast.parse(text, filename=rel)
     except SyntaxError:
         return
+    # Detect router/blueprint prefixes: router = APIRouter(prefix='/api') or Blueprint(..., url_prefix='/api')
+    router_prefixes: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            for kw in node.value.keywords:
+                if kw.arg in ('prefix', 'url_prefix') and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    pref = kw.value.value.rstrip('/')
+                    if pref.startswith('/'):
+                        for tgt in node.targets:
+                            if isinstance(tgt, ast.Name):
+                                router_prefixes[tgt.id] = pref
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             # 1. Flask / FastAPI style decorators
@@ -116,6 +127,10 @@ def _extract_python(rel: str, text: str, routes: list[dict]):
                 path = dec.args[0].value
                 if not path.startswith('/'):
                     continue
+                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                    pref = router_prefixes.get(func.value.id, '')
+                    if pref and not path.startswith(pref + '/') and path != pref:
+                        path = pref + path
                 methods = [attr.upper()] if attr != 'route' else ['GET']
                 if attr == 'route':
                     for kw in dec.keywords:
@@ -162,13 +177,13 @@ def _extract_js_ts(rel: str, text: str, routes: list[dict], client_calls: list[d
     for m in FETCH_RE.finditer(text):
         line = text.count('\n', 0, m.start()) + 1
         client_calls.append({
-            'method': (m.group(2) or 'GET').upper(), 'path': m.group(1),
+            'method': (m.group(4) or 'GET').upper(), 'path': m.group(2),
             'file': rel, 'line': line, 'via': 'fetch',
         })
     for m in AXIOS_RE.finditer(text):
         line = text.count('\n', 0, m.start()) + 1
         client_calls.append({
-            'method': m.group(1).upper(), 'path': m.group(2),
+            'method': m.group(1).upper(), 'path': m.group(3),
             'file': rel, 'line': line, 'via': 'axios',
         })
 
@@ -186,7 +201,7 @@ def _extract_html(rel: str, text: str, forms: list[dict], client_calls: list[dic
     for m in FETCH_RE.finditer(text):
         line = text.count('\n', 0, m.start()) + 1
         client_calls.append({
-            'method': (m.group(2) or 'GET').upper(), 'path': m.group(1),
+            'method': (m.group(4) or 'GET').upper(), 'path': m.group(2),
             'file': rel, 'line': line, 'via': 'fetch',
         })
 
@@ -248,8 +263,8 @@ def extract_project(root: Path) -> dict:
 
 
 def _normalize_route_path(path: str) -> str:
-    # Normalize /api/charges/{{charge_id}} or /api/charges/{id} or /api/charges/:id -> /api/charges/
-    p = re.sub(r'\{\{[^}]+\}\}|\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*', '*', path)
+    # Normalize /api/charges/{{charge_id}}, /api/charges/{id}, /api/charges/${id}, or /api/charges/:id
+    p = re.sub(r'\$\{[^}]+\}|\{\{[^}]+\}\}|\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*', '*', path)
     return p
 
 

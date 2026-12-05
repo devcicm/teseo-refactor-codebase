@@ -22,6 +22,7 @@ DANGEROUS_CONTAINER_FLAGS = {
     '--ipc=host',
     '--uts=host',
 }
+SENSITIVE_HOST_MOUNTS = {'/', '/etc', '/proc', '/sys', '/dev', '/root', '/var/run/docker.sock', 'C:\\', 'C:/'}
 CONTAINER_WRAPPERS = {'docker', 'podman'}
 SANDBOX_WRAPPERS = {'docker', 'podman', 'bwrap', 'firejail', 'unshare'}
 
@@ -35,6 +36,13 @@ def _has_flag_value(argv: list[str], flag: str, expected: str) -> bool:
     return False
 
 
+def _is_sensitive_host_path(raw: str) -> bool:
+    p = raw.strip().rstrip('/') or '/'
+    if p in SENSITIVE_HOST_MOUNTS:
+        return True
+    return any(p.startswith(s + '/') for s in ('/etc', '/proc', '/sys', '/dev', '/root'))
+
+
 def _has_root_bind_mount(argv: list[str]) -> bool:
     for idx, tok in enumerate(argv):
         val = None
@@ -44,8 +52,18 @@ def _has_root_bind_mount(argv: list[str]) -> bool:
             val = argv[idx + 1]
         if val is not None:
             host_src = val.split(':', 1)[0].strip()
-            if host_src in ('/', 'C:\\', 'C:/'):
+            if _is_sensitive_host_path(host_src):
                 return True
+        mval = None
+        if tok.startswith('--mount='):
+            mval = tok.split('=', 1)[1]
+        elif tok == '--mount' and idx + 1 < len(argv):
+            mval = argv[idx + 1]
+        if mval is not None:
+            for part in mval.split(','):
+                k, _, v = part.partition('=')
+                if k.strip() in ('source', 'src') and _is_sensitive_host_path(v):
+                    return True
     return False
 
 
@@ -69,9 +87,17 @@ def verify_argv(argv: list[str], *, check_binary: bool = False, which_fn=shutil.
     if exe in CONTAINER_WRAPPERS:
         if len(argv) < 3 or argv[1] != 'run':
             problems.append(f'CONTAINER_MUST_USE_RUN:{exe}')
-        for tok in argv[1:]:
+        for idx, tok in enumerate(argv[1:], start=1):
             if tok in DANGEROUS_CONTAINER_FLAGS:
                 problems.append(f'UNSAFE_SANDBOX_FLAG:{tok}')
+            elif tok == '--cap-add' or tok.startswith('--cap-add='):
+                problems.append('UNSAFE_SANDBOX_FLAG:--cap-add')
+            elif tok == '--device' or tok.startswith('--device='):
+                problems.append('UNSAFE_SANDBOX_FLAG:--device')
+            elif tok.startswith('--security-opt=') and 'unconfined' in tok.lower():
+                problems.append(f'UNSAFE_SANDBOX_FLAG:{tok}')
+            elif tok == '--security-opt' and idx + 1 < len(argv) and 'unconfined' in argv[idx + 1].lower():
+                problems.append('UNSAFE_SANDBOX_FLAG:--security-opt=unconfined')
         if _has_flag_value(argv[1:], '--network', 'host') or _has_flag_value(argv[1:], '--net', 'host'):
             problems.append('UNSAFE_SANDBOX_FLAG:--network=host')
         if _has_root_bind_mount(argv[1:]):
@@ -81,13 +107,17 @@ def verify_argv(argv: list[str], *, check_binary: bool = False, which_fn=shutil.
     elif exe == 'bwrap':
         if '--unshare-all' not in argv[1:] and '--unshare-net' not in argv[1:]:
             problems.append('BWRAP_REQUIRES_UNSHARE_NET_OR_ALL')
+        for idx, tok in enumerate(argv[1:], start=1):
+            if tok in ('--bind', '--dev-bind') and idx + 1 < len(argv) and _is_sensitive_host_path(argv[idx + 1]):
+                problems.append(f'UNSAFE_BWRAP_WRITABLE_BIND:{argv[idx + 1]}')
     elif exe == 'firejail':
         if '--noprofile' in argv[1:]:
             problems.append('UNSAFE_SANDBOX_FLAG:--noprofile')
+        if not _has_flag_value(argv[1:], '--net', 'none'):
+            problems.append('FIREJAIL_REQUIRES_NET_NONE')
     elif exe == 'unshare':
-        allowed_flags = {'-n', '--net', '-m', '--mount', '-p', '--pid', '-r', '--map-root-user', '-U', '--user'}
-        if not any(tok in allowed_flags for tok in argv[1:]):
-            problems.append('UNSHARE_REQUIRES_NAMESPACE_FLAG')
+        if '-n' not in argv[1:] and '--net' not in argv[1:]:
+            problems.append('UNSHARE_REQUIRES_NET_NAMESPACE')
 
     if problems:
         return {

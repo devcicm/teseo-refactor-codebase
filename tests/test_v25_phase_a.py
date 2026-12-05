@@ -87,6 +87,26 @@ class PhaseAContractExtractTests(unittest.TestCase):
             self.assertTrue(any('FORM_FIELD_MISSING_IN_CODE:missingField' in p for p in bad['problems']))
             self.assertTrue(any('CODE_ROUTE_UNDECLARED_IN_CONTRACT:GET:/health' in p for p in bad['problems']))
 
+    def test_extracts_router_prefix_and_js_template_literal_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / 'router.py').write_text(
+                "router = APIRouter(prefix='/api/v1')\n"
+                "@router.get('/users')\n"
+                "def list_users():\n"
+                "    return []\n",
+                encoding='utf-8',
+            )
+            (proj / 'client.js').write_text(
+                "fetch(`/api/v1/users/${id}`, { method: 'DELETE' });\n",
+                encoding='utf-8',
+            )
+            ext = ce.extract_project(proj)
+            self.assertEqual(ext['routes'][0]['path'], '/api/v1/users')
+            self.assertEqual(len(ext['clientCalls']), 1)
+            self.assertEqual(ext['clientCalls'][0]['method'], 'DELETE')
+            self.assertEqual(ext['clientCalls'][0]['path'], '/api/v1/users/${id}')
+
 
 class PhaseAStateSnapshotTests(unittest.TestCase):
     def test_sqlite_capture_diff_restore_and_tamper_or_remote_block(self):
@@ -130,6 +150,29 @@ class PhaseAStateSnapshotTests(unittest.TestCase):
             with self.assertRaises(ss.SnapshotError) as ctx2:
                 ss.capture_snapshot('postgresql://user:pass@prod.db:5432/app', snap, meta)
             self.assertIn('EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE', str(ctx2.exception))
+
+    def test_sqlite_without_rowid_and_index_view_drift_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            db = t / 'kv.sqlite'
+            snap = t / 'snap.sqlite'
+            meta = t / 'snap.json'
+            conn = sqlite3.connect(str(db))
+            conn.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID')
+            conn.execute('INSERT INTO kv VALUES (?, ?)', ('a', '1'))
+            conn.execute('CREATE VIEW v_kv AS SELECT k, v FROM kv')
+            conn.commit(); conn.close()
+
+            cap = ss.capture_snapshot(str(db), snap, meta)
+            self.assertEqual(cap['status'], 'VERIFIED')
+            self.assertIn('view:v_kv', cap['meta']['objects'])
+
+            conn = sqlite3.connect(str(db))
+            conn.execute('DROP VIEW v_kv')
+            conn.commit(); conn.close()
+            drift = ss.diff_snapshot(meta, str(db))
+            self.assertEqual(drift['status'], 'BLOCKED')
+            self.assertIn('OBJECT_DROPPED:view:v_kv', drift['diffs'])
 
 
 class PhaseAInvariantsComparatorsTests(unittest.TestCase):
@@ -186,6 +229,15 @@ class PhaseAInvariantsComparatorsTests(unittest.TestCase):
             vi.verify(schema_spec, {'payload': {'id': 1}}, {'payload': {'id': 1.0}})['status'],
             'BLOCKED',
         )
+        # Collections of same element schema pass regardless of length
+        self.assertEqual(
+            vi.verify(schema_spec, {'payload': [1]}, {'payload': [1, 2, 3]})['status'],
+            'VERIFIED',
+        )
+        self.assertEqual(
+            vi.verify(schema_spec, {'payload': [1]}, {'payload': [1, True]})['status'],
+            'BLOCKED',
+        )
 
 
 class PhaseASdlcAuditTests(unittest.TestCase):
@@ -212,10 +264,11 @@ class PhaseASdlcAuditTests(unittest.TestCase):
             # Initialize valid state via teseo_state.py
             (state / 'RUN-CONTRACT.json').write_text(json.dumps({'protocol': 'teseo-v2.5'}), encoding='utf-8')
             ts.init_run(state, 'RUN-SDLC-1', str(proj), '0' * 40, phase='0G', mode='brownfield')
-            (state / 'INVENTARIO-PIEZAS.jsonl').write_text(
-                json.dumps({'id': 'P-1', 'kind': 'DOC', 'name': 'as-is', 'state': 'VERIFIED',
-                            'location': {'kind': 'path', 'ref': 'ARQUITECTURA-AS-IS.md'}, 'phase': '0G'}) + '\n',
-                encoding='utf-8',
+            (proj / 'ARQUITECTURA-AS-IS.md').write_text('# AS-IS\n', encoding='utf-8')
+            ts.upsert_piece(
+                state, 'P-1', 'DOC', 'FINAL', '0G',
+                location_kind='path', location_ref='ARQUITECTURA-AS-IS.md',
+                evidence=['ARQUITECTURA-AS-IS.md'], root=proj,
             )
             ts.record_event(state, 'SPAN_START', 'PH-0G', 'coordinator', span='PHASE', parent='RUN-SDLC-1', refs={'phase': '0G'})
             verdict_file = ev_dir / 'verdict.md'
@@ -242,8 +295,14 @@ class PhaseASdlcAuditTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             out = json.loads(proc.stdout)
-            self.assertEqual(out['status'], 'BLOCKED')
-            self.assertEqual(out['iso25010Summary']['security'], 'BLOCKED')
+            # Invalid RUN-CONTRACT.json must BLOCK Phase 0E_0G (never superficial existence check)
+            (state / 'RUN-CONTRACT.json').write_text('NOT JSON {{{', encoding='utf-8')
+            bad_rc = sa.audit_sdlc(
+                project_root=proj, state_dir=state, evaluator_dir=ev_dir,
+                as_is=as_is, as_built=as_built, plan_doc=plan, contract_file=contract,
+            )
+            self.assertEqual(bad_rc['phases'][2]['status'], 'BLOCKED')
+            self.assertIn('INVALID_RUN_CONTRACT_JSON', bad_rc['phases'][2]['problems'])
 
 
 if __name__ == '__main__':
