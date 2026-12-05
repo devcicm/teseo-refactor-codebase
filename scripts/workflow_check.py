@@ -33,6 +33,7 @@ Capabilities:
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -51,6 +52,8 @@ SERVICE_KINDS = {'internal', 'external'}
 SERVICE_PROTOCOLS = {'http', 'https', 'grpc', 'ws', 'wss', 'queue', 'db', 'ipc', 'browser'}
 STEP_KINDS = {'ui_form', 'api', 'controller', 'persistence', 'event', 'browser_action'}
 RESOURCE_KINDS = {'cli', 'python_module', 'file', 'env_var'}
+DEBT_SEVERITIES = {'low', 'medium', 'high', 'critical'}
+HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 REAL_BROWSER_TOOLS = {
     'browser-use', 'playwright', 'puppeteer', 'selenium', 'cypress',
@@ -258,6 +261,11 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                     problems.append(f'TECHNICAL_DEBT_INCOMPLETE:{did or idx}')
                 else:
                     seen_debt.add(did)
+                    sev = item.get('severity', 'medium')
+                    if sev not in DEBT_SEVERITIES:
+                        problems.append(f'TECHNICAL_DEBT_BAD_SEVERITY:{did}:{sev}')
+                    elif sev == 'critical':
+                        problems.append(f'TECHNICAL_DEBT_CRITICAL_NOT_ALLOWED:{did}')
 
     # 2. Internal & External Service Catalog
     services_raw = registry.get('services')
@@ -809,6 +817,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--registry', required=True, type=Path, help='workflow registry JSON (teseo-workflow-registry-v1)')
     ap.add_argument('--observations', type=Path, help='captured workflow step observations JSON')
     ap.add_argument('--browser-evidence', type=Path, help='captured agentic browser-use E2E & console evidence JSON')
+    ap.add_argument('--browser-evidence-sha256', help='expected 64-hex SHA-256 of --browser-evidence for anti-spoofing corroboration')
     ap.add_argument('--base-url', help='opt-in live loopback HTTP replay URL')
     ap.add_argument('--check-resources', action='store_true', help='passively check requiredResources[] and ask permission if missing')
     ap.add_argument('--env-keys', help='comma-separated available env var names for passive validation (values never passed)')
@@ -832,7 +841,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(res_report, ensure_ascii=False, indent=2))
                 return 2
 
-        browser_ev = _strict_json(a.browser_evidence.read_text(encoding='utf-8')) if a.browser_evidence else None
+        browser_ev = None
+        if a.browser_evidence:
+            raw_browser = a.browser_evidence.read_bytes()
+            if a.browser_evidence_sha256 is not None:
+                expected_hex = a.browser_evidence_sha256.strip().lower()
+                if not HEX64_RE.fullmatch(expected_hex):
+                    raise WorkflowError('INVALID_BROWSER_EVIDENCE_SHA256')
+                actual_hex = hashlib.sha256(raw_browser).hexdigest()
+                if actual_hex != expected_hex:
+                    raise WorkflowError(f'BROWSER_EVIDENCE_SHA256_MISMATCH:expected={expected_hex},actual={actual_hex}')
+            browser_ev = _strict_json(raw_browser.decode('utf-8'))
+        elif a.browser_evidence_sha256 is not None:
+            raise WorkflowError('BROWSER_EVIDENCE_SHA256_WITHOUT_FILE')
 
         if a.base_url:
             report = replay_live_workflows(

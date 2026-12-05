@@ -468,6 +468,41 @@ class WorkflowCheckTests(unittest.TestCase):
         self.assertEqual(unv['status'], 'UNVERIFIED')
         self.assertIn('ZERO_WORKFLOW_STEPS_CHECKED', unv['warnings'])
 
+    def test_critical_technical_debt_blocked_and_browser_evidence_sha256_enforced(self):
+        import hashlib
+        reg = _base_registry()
+        reg['services'] = [s for s in reg['services'] if s['id'] != 'stripe-gateway']
+        reg['governance']['technicalDebt'][0]['severity'] = 'critical'
+        blocked = wc.validate_registry(reg)
+        self.assertEqual(blocked['status'], 'BLOCKED')
+        self.assertIn('TECHNICAL_DEBT_CRITICAL_NOT_ALLOWED:TD-001', blocked['problems'])
+
+        # SHA-256 corroboration on --browser-evidence prevents spoofing/tampering
+        reg['governance']['technicalDebt'][0]['severity'] = 'medium'
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            reg_p = t / 'reg.json'
+            br_p = t / 'browser.json'
+            reg_p.write_text(json.dumps(reg), encoding='utf-8')
+            br_bytes = json.dumps(_clean_browser_evidence()).encode('utf-8')
+            br_p.write_bytes(br_bytes)
+            good_sha = hashlib.sha256(br_bytes).hexdigest()
+
+            ok = subprocess.run(
+                [sys.executable, str(WORKFLOW_CHECK), '--registry', str(reg_p),
+                 '--browser-evidence', str(br_p), '--browser-evidence-sha256', good_sha],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            bad = subprocess.run(
+                [sys.executable, str(WORKFLOW_CHECK), '--registry', str(reg_p),
+                 '--browser-evidence', str(br_p), '--browser-evidence-sha256', '0' * 64],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn('BROWSER_EVIDENCE_SHA256_MISMATCH', bad.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

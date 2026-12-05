@@ -31,7 +31,11 @@ def canonical(value) -> str:
 
 def compare(spec, before, after):
     kind = spec.get('comparator')
-    if kind in ('exact', 'ordered'):
+    if kind == 'exact':
+        return canonical(before) == canonical(after)
+    if kind == 'ordered':
+        if not isinstance(before, list) or not isinstance(after, list):
+            raise ContractError('ORDERED_REQUIRES_ARRAYS')
         return canonical(before) == canonical(after)
     if kind == 'unordered':
         if not isinstance(before, list) or not isinstance(after, list):
@@ -54,7 +58,7 @@ def compare(spec, before, after):
     raise ContractError('UNSUPPORTED_COMPARATOR')
 
 
-def verify(contract, baseline, current):
+def verify(contract, baseline, current, *, strict_critical=False):
     if not isinstance(contract, dict) or contract.get('version') != 'teseo-invariants-v2.5':
         raise ContractError('INVALID_SPEC')
     invariants = contract.get('invariants')
@@ -83,8 +87,10 @@ def verify(contract, baseline, current):
         rows.append({'id': key, 'result': 'PASS' if passcheck else 'FAIL',
                      'critical': s.get('critical', True)})
     if not rows:
-        return {'status': 'PARTIAL', 'evidence': rows, 'reason': 'NO_INVARIANTS'}
+        return {'status': 'UNVERIFIED', 'evidence': rows, 'reason': 'NO_INVARIANTS'}
     if any(r['result'] == 'FAIL' and r['critical'] for r in rows):
+        status = 'BLOCKED'
+    elif strict_critical and any(r['result'] != 'PASS' and r['critical'] for r in rows):
         status = 'BLOCKED'
     elif any(r['result'] != 'PASS' for r in rows):
         status = 'PARTIAL'
@@ -118,9 +124,12 @@ def main():
     ap.add_argument('--contract', required=True)
     ap.add_argument('--baseline', required=True)
     ap.add_argument('--current', required=True)
+    ap.add_argument('--strict-critical', action='store_true',
+                    help='treat any UNVERIFIED critical invariant as BLOCKED instead of PARTIAL')
     a = ap.parse_args()
     try:
-        r = verify(*[load_observation(f) for f in (a.contract, a.baseline, a.current)])
+        r = verify(*[load_observation(f) for f in (a.contract, a.baseline, a.current)],
+                   strict_critical=a.strict_critical)
     except (ValueError, OSError, RecursionError) as e:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(e)}))
         return 2
