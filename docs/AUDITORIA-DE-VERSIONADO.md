@@ -1,6 +1,6 @@
 # Auditoría de coherencia de versiones y propósito — Teseo 2.5.0-rc.2
 
-**Fecha:** 2026-10-14; actualizada el 2026-11-28 (última sección). **Alcance:** evolución candidata de la rama `feat/teseo-v2.5`; no altera `main` ni declara una release estable.
+**Fecha:** 2026-10-14; actualizada el 2026-12-05 (últimas secciones). **Alcance:** evolución candidata de las ramas `feat/teseo-v2.5` (2.5.0) y `feat/teseo-v2.5.1` (candidato `2.5.1-rc.1`); no altera `main` ni declara una release estable.
 
 ## Contradicciones detectadas y corrección
 
@@ -149,3 +149,80 @@ devolvía como `VERIFIED`:
 | Auto-certificación del `evaluator` en el mismo script de cierre sin detección | `teseo_state.py event` rechaza `EVAL_VERDICT` y `role=evaluator`; `record-verdict` exige archivo externo fuera de `stateDir`/worktree y fija `verdictSha256`; `process_trace.py --evaluator-dir` corrobora separación y hash (`evaluator_provenance`: `CORROBORATED_EXTERNAL` vs `SELF_DECLARED_IN_TRACE`) | `tests/test_v25_trace.py`, `tests/test_v25_state.py` |
 | Fases 2–5 en inventario/`RUN-STATE` sin spans `PHASE` en la traza y piezas `STEP` sin ledger ni `OPER` devolvían `VERIFIED` | `process_trace.py` cruza fases y mutaciones (`PHASE_NOT_IN_TRACE`, `INVENTORY_PHASE_NOT_IN_TRACE`, `UNTRACED_CODE_MUTATIONS`, `CLOSED_WITH_PENDING`, `CLOSED_WITH_OPEN_SPANS`, `CLOSED_WITHOUT_EVAL_VERDICT`, `CLOSED_WITH_OPEN_PIECES`) | `tests/test_v25_trace.py` + sonda sobre `RUN-MVP-001` (`VERIFIED` → `PARTIAL`) |
 | Partición Windows/WSL con espejo manual sin contrato | `teseo_state.py sync-mirror` con verificación SHA-256 y marca `authoritative: false`; flujo documentado en `references/adopcion-y-estado.md` | `tests/test_v25_state.py` |
+
+## Candidato 2.5.1-rc.1: flujos, auditoría del SDLC y auditoría profunda (2026-12-04/05)
+
+Cinco commits entraron sin apunte en este documento. Sus asuntos no traen
+cuerpo, así que cada fila se reconstruyó del diff y de los tests de regresión,
+no del mensaje de commit.
+
+| Commit | Cambio | Verificación |
+|---|---|---|
+| `6368882` | `scripts/workflow_check.py`: registro multi-flujo de lógica de negocio con servicios internos y externos (`isolationPolicy` obligatoria para los externos), paridad estricta FE/BE de formularios, esquemas y tipado, compuerta de consola y red para E2E de navegador y `--check-resources` (`RESOURCE_MISSING_ASK_PERMISSION`). La alineación ISO/IEC 25010 entra como procedimiento (`references/flujos-iso-y-browser.md` y líneas rojas 27–32 de `SKILL.md`). Catálogo: tipos `FLUJO_Y_CONSOLA` y `RECURSO` | `tests/test_v25_workflows.py` (11 tests) |
+| `7fadcd3` | `verify_invariants.py`: `--strict-critical` bloquea invariantes críticos `UNVERIFIED` y la comparación ordenada sólo aplica a arrays. `workflow_check.py`: la deuda técnica crítica bloquea y la evidencia de navegador se liga por SHA-256 | `tests/test_v25_adversarial.py`; `test_critical_technical_debt_blocked_and_browser_evidence_sha256_enforced` |
+| `077189a` | Fase A: `contract_extract.py` (rutas, controladores y formularios leídos del código y reconciliados con el contrato), `state_snapshot.py` (snapshot, diff y restore verificados de SQLite local), `sdlc_audit.py` (artefactos de las fases 0A–5 y matriz ISO/IEC 25010), comparadores `normalized` y `schema` | `tests/test_v25_phase_a.py` (6 tests) |
+| `9240362` | Fase B: `worktree_guard.py` (colisiones vivas entre worktrees y reclamos con `flock` fuera del worktree), `sandbox_check.py` y `requireSandbox` opt-in en `gate_runner.py`, `browser_capture.py` (captura con driver real y firma SHA-256) | `tests/test_v25_phase_b.py` (3 tests) |
+| `f69a5e7` | Siete defectos de una auditoría profunda, uno por área; detalle en la tabla siguiente | un test de regresión por defecto |
+
+Los siete defectos de `f69a5e7`, tal como los fijan sus tests:
+
+| Área | Defecto | Corrección | Test |
+|---|---|---|---|
+| `contract_extract` | no componía el prefijo de `APIRouter` ni extraía un `fetch` con template literal | ruta `/api/v1/users` y método `DELETE` extraídos | `test_extracts_router_prefix_and_js_template_literal_fetch` |
+| `state_snapshot` | vistas e índices quedaban fuera del diff de esquema | al borrar una vista responde `OBJECT_DROPPED:view:v_kv` | `test_sqlite_without_rowid_and_index_view_drift_detected` |
+| `verify_invariants` (`schema`) | una colección del mismo esquema fallaba por su longitud | la longitud no importa; el tipo de cada elemento sí | `test_normalized_and_schema_comparators` |
+| `sdlc_audit` | un `RUN-CONTRACT.json` inválido pasaba por mera existencia | `INVALID_RUN_CONTRACT_JSON` y `RUN_CONTRACT_NOT_OBJECT` bloquean la fase 0E–0G; un inventario o un snapshot bloqueados bloquean la fase 4 | `test_sdlc_audit_verified_and_blocked_on_missing_or_prod_env` |
+| `sandbox_check` | siete variantes inseguras pasaban como sandbox | `--cap-add`, `seccomp=unconfined`, `--mount` o `-v` desde `/`, `bwrap --bind / /`, `firejail` sin `--net=none` y `unshare` sin `-n` responden `BLOCKED` | `test_valid_and_unsafe_sandbox_wrappers_and_gate_opt_in` |
+| `worktree_guard` | un `--baseline` inexistente tragaba el error | `INVALID_BASELINE_REF:<ref>` | `test_live_collision_detection_and_flock_claims_outside_worktree` |
+| `workflow_check` | un paso de API sin método o ruta pasaba, y también un `allowedConsolePatterns` demasiado ancho | `API_STEP_MISSING_METHOD_OR_PATH` y `OVERBROAD_ALLOWED_CONSOLE_PATTERN` | `test_api_step_requires_method_path_and_blocks_overbroad_console_pattern` |
+
+## Verificación de completitud de la fuente y contexto de campo (2026-12-05)
+
+El titular pidió revisar la fuente, actualizarla y comprobar que no faltara
+contexto. El informe sigue la forma de `references/paridad-de-modos-y-redaccion.md` §6.
+
+**Alcance:** rama `feat/teseo-v2.5.1` en `f69a5e7` antes del cambio y en el
+commit que cierra este informe después; el paquete `dist/`, la skill instalada
+en `~/.claude/skills/refactor-codebase` y el plan
+`VISION-TESEO-Y-PLAN-ETAPAS-3-5.md`. Quedaron fuera `main` y la release `2.5.0`.
+
+**Hallazgos:**
+
+| # | Hallazgo | Familia | Estado | Tratamiento |
+|---|---|---|---|---|
+| H1 | El plan de etapas 3–5 seguía diciendo «ejecución pendiente» aunque `22739dc` lo implementó, y su aceptación no tenía evidencia registrada | DOCUMENTACION | cerrado | estado por etapa en el plan; la aceptación de la Etapa 3 es ahora `tests/test_v25_skill_self.py` |
+| H2 | Cinco commits del 2026-12-04/05 no tenían apunte en este documento | DOCUMENTACION | cerrado | sección anterior |
+| H3 | No existía registro de validación del candidato; el último era de 2.5.0 con 172 tests | REGISTRO | cerrado | `docs/VALIDACION-v2.5.1.md`, con cifras medidas |
+| H4 | El README instalaba desde `feat/teseo-v2.5` (la estable) estando en la rama del candidato | DOCUMENTACION | cerrado | clonación por rama: candidato y estable |
+| H5 | Dos secciones «6» en `adopcion-y-estado.md` | DOCUMENTACION | cerrado | numeración 1–9 |
+| H6 | La partición Windows/WSL no documentaba el preflight medido, qué corre en cada lado ni el riesgo de construir comandos entre shells | ENTORNO | cerrado | `adopcion-y-estado.md` §6.1–6.3; catálogo: tipo `COMANDO` y ejemplos en `ENTORNO` |
+| H7 | Un proyecto nativo de Windows cuyo oráculo sólo corre en Windows quedaba en `BLOCKED` sin salida definida | PROCESO | cerrado como procedimiento | `adopcion-y-estado.md` §6.4–6.5: vía particionada y modo `CUSTODIA_GIT_AUTORIZADA` (`DOCUMENTED_PROCEDURE`) |
+| H8 | El «Flujo Windows + WSL» estaba intercalado en el párrafo de cierre del onboarding greenfield | DOCUMENTACION | cerrado | movido al §6 con su texto intacto |
+
+**Evidencia:**
+
+- Integridad antes del cambio: `MANIFEST.sha256` con 74 entradas y 0
+  discrepancias contra `dist/` y contra la fuente; `version_audit.py
+  --self-check` respondió `PASS`; fuente, `dist/` y skill instalada resultaron
+  idénticas en los 75 ficheros del paquete.
+- Suite: 250 tests; Windows nativo 150 PASS y 100 omitidos con motivo; WSL 249
+  PASS y 1 omitido con motivo (`docs/VALIDACION-v2.5.1.md`).
+- Referencias: 72 rutas citadas y 0 rotas.
+- Sondas de la partición: tabla en `docs/VALIDACION-v2.5.1.md`.
+- Incidente real de esta sesión: una sonda lanzada con interpolación creó tres
+  ficheros vacíos en la raíz del repositorio que se estaba auditando. Se
+  identificaron por hora de creación y contenido, se eliminaron y el árbol
+  volvió a estar limpio. Es el ejemplo del tipo `COMANDO` del catálogo.
+
+**Riesgos y remediación:**
+
+- Abierto: escalones (b) y (c) de la vía particionada y del modo autorizado.
+  Remediación: primer uso real en un worktree desechable con el titular.
+- Abierto: del plan de etapas 3–5 no consta evidencia documentada de los tres
+  escalones de despliegue de la Etapa 4 ni del volcado real de spans de la
+  Etapa 5. Remediación: ejecutarlos y registrarlos, o darlos por no cumplidos.
+- Sin verificar: `gate_runner.py` con un argv de Windows bajo interop
+  registrado; reanclaje del contrato sin interop; `CREATE` sobre `/mnt/c` en
+  este host.
+- Abierto: no se ejecutaron contenedor, macOS ni CI. Remediación: al publicar
+  la rama.
