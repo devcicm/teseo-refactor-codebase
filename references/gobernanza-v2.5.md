@@ -294,7 +294,9 @@ el run (`references/evaluacion-y-observabilidad.md`).
 6. En sistemas no POSIX el runner y el guard responden `BLOCKED`
    (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); el descubrimiento
    funciona con comprobaciones de ruta y lo declara. Nunca degradar las
-   garantías silenciosamente. El guard no inspecciona submódulos ni recursa en
+   garantías silenciosamente: la única excepción escrita es el modo
+   `CUSTODIA_GIT_AUTORIZADA` (`adopcion-y-estado.md` §6.5), que abre el titular
+   y cuyo veredicto no pasa de `PARTIAL`. El guard no inspecciona submódulos ni recursa en
    ellos (aplicaría su propia configuración) y rechaza objetivos dentro de uno.
 7. `RECOVER` recrea un objetivo borrado sólo si el respaldo es válido y el
    ledger registró su modo. Una fila anterior a ese registro responde
@@ -348,7 +350,7 @@ lo que no ve.
 
 | Componente | Host | Notas |
 |---|---|---|
-| `teseo_runner.py`, `git_guard.py` | POSIX con `/usr/bin/git` ≥ 2.31 | En Windows usar WSL. Fuera de POSIX: `BLOCKED` |
+| `teseo_runner.py`, `git_guard.py` | POSIX con `/usr/bin/git` ≥ 2.31 | En Windows usar WSL. Fuera de POSIX: `BLOCKED`. Partición Windows/WSL, oráculo al otro lado y modo `CUSTODIA_GIT_AUTORIZADA`: `adopcion-y-estado.md` §6 |
 | `path_policy.py` (escritura) | POSIX | `dir_fd` + `O_NOFOLLOW` |
 | `discover.py`, `environment_probe.py` | cualquier OS | `CONFINEMENT=PATH_CHECKS` fuera de POSIX |
 | `verify_invariants.py`, `evidence_graph.py`, `version_audit.py` | cualquier OS | sólo biblioteca estándar |

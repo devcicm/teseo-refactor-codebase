@@ -36,6 +36,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 - **`teseo_runner.py` y `git_guard.py`:** host POSIX (Linux, macOS, WSL) con git en `/usr/bin/git`, versión ≥ 2.31. En otros hosts responden `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); no degradan en silencio.
 - **`discover.py` y `environment_probe.py`:** multiplataforma. Fuera de POSIX leen con comprobaciones de ruta, más débiles, y lo declaran en `confinement`/`limitations`.
 - Los tests que necesitan POSIX se omiten **con motivo** en los demás hosts.
+- **Proyecto nativo de Windows:** antes de escribir, mide la partición (`references/adopcion-y-estado.md` §6): qué corre en cada lado y si la compuerta puede lanzar el oráculo del proyecto. Sin vía particionada, escribir sin runner sólo procede bajo el modo `CUSTODIA_GIT_AUTORIZADA`, que abre el titular por escrito y cuyo veredicto no pasa de `PARTIAL`.
 
 ## Estructura
 
@@ -80,7 +81,9 @@ crear_skill_refactor_v2.4.py # generador original, conservado por historia
 ## Instalación
 
 ```bash
-git clone --branch feat/teseo-v2.5 https://github.com/devcicm/teseo-refactor-codebase.git
+# Candidato 2.5.1-rc.1 (esta rama):
+git clone --branch feat/teseo-v2.5.1 https://github.com/devcicm/teseo-refactor-codebase.git
+# Versión estable 2.5.0: la misma clonación con --branch feat/teseo-v2.5
 cd teseo-refactor-codebase
 python crear_skill_refactor_v2.5.py        # genera dist/refactor-codebase/
 mkdir -p ~/.claude/skills

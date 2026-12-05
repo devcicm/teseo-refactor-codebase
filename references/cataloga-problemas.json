@@ -23,8 +23,8 @@
     {
       "id": "ENTORNO",
       "nombre": "Deriva del sobre operacional E(P)",
-      "prevencion": ".gitattributes fuerza LF; encoding explicito en toda E/S; fuera de POSIX BLOCKED, nunca degradar; los flags que apagan aserciones son dimension de E(P).",
-      "ejemplo": "Un clon con autocrlf=true rompia MANIFEST para siempre; cp1252 hacia ilegible un golden master UTF-8 valido."
+      "prevencion": ".gitattributes fuerza LF; encoding explicito en toda E/S; fuera de POSIX BLOCKED, nunca degradar; los flags que apagan aserciones son dimension de E(P). En la particion Windows/WSL registrar antes de escribir el usuario, las opciones de montaje de /mnt/c, que git resuelve command -v git (un enlace a git.exe no es ejecutable: nombrar /usr/bin/git) y si el interop esta registrado.",
+      "ejemplo": "Un clon con autocrlf=true rompia MANIFEST para siempre; cp1252 hacia ilegible un golden master UTF-8 valido. En WSL el estado en /mnt/c respondia STATE_DIR_UNSAFE_PERMISSIONS, command -v git apuntaba a git.exe y la sesion arrancaba como root."
     },
     {
       "id": "CONCURRENCIA",
@@ -84,7 +84,13 @@
       "id": "RECURSO",
       "nombre": "Recurso, herramienta o dependencia requerida ausente",
       "prevencion": "Comprobar pasivamente requiredResources con workflow_check.py --check-resources; ante ausencia emitir RESOURCE_MISSING_ASK_PERMISSION y pedir autorizacion al dueno antes de instalar o continuar.",
-      "ejemplo": "Faltaba browser-use o Playwright para validar E2E y se intento sustituir silenciosamente por curl."
+      "ejemplo": "Faltaba browser-use o Playwright para validar E2E y se intento sustituir silenciosamente por curl. El runner respondia BLOCKED (UNSUPPORTED_PLATFORM, TRUSTED_GIT_UNAVAILABLE) en el host nativo de un proyecto cuyo oraculo solo corre ahi; se pidio la decision del titular en vez de escribir sin runner."
+    },
+    {
+      "id": "COMANDO",
+      "nombre": "Texto ajeno ejecutado al construir un comando de shell",
+      "prevencion": "argv literal o script por fichero con finales LF; nunca interpolar la salida de un comando ni un mensaje dentro de una cadena de shell; despues de cada llamada entre shells repetir la identidad del directorio y git status --porcelain.",
+      "ejemplo": "Un mensaje de error localizado interpolado sin comillas en bash -lc creo tres ficheros vacios en la raiz del repo destino por una redireccion; el arbol dejo de estar limpio (REPO_NOT_CLEAN) sin pasar por preflight ni postflight."
     }
   ]
 }

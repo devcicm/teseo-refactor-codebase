@@ -472,6 +472,35 @@
         "scripts/workflow_check.py",
         "tests/test_v25_phase_b.py"
       ]
+    },
+    {
+      "id": "SKILL_SELF_REFERENCE_BREAK",
+      "status": "TESTED_SCOPE",
+      "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",
+      "evidence": [
+        "scripts/integration_order.py",
+        "tests/test_v25_skill_self.py"
+      ]
+    },
+    {
+      "id": "NATIVE_STATE_TOOLING_WITHOUT_RUNNER",
+      "status": "TESTED_SCOPE",
+      "claim": "En un host donde el runner responde BLOCKED, teseo_state.py (init-run, event, upsert-piece, update-state) registra y process_trace.py valida declarando el confinamiento real: PATH_CHECKS en Windows nativo, POSIX_LOCK_DIRFD en POSIX. Una traza puede salir VERIFIED sin que ningun runner haya escrito y sin veredicto del evaluador: ese VERIFIED es estructura, no paridad",
+      "evidence": [
+        "scripts/teseo_state.py",
+        "scripts/process_trace.py",
+        "tests/test_v25_native_state.py"
+      ]
+    },
+    {
+      "id": "WINDOWS_PARTITION_AND_ORACLE",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Particion Windows/WSL: preflight (usuario, montaje, git del PATH, interop), que corre en cada lado, via particionada (gobernanza en WSL con worktree en /mnt/c y oraculo del proyecto en Windows) y modo CUSTODIA_GIT_AUTORIZADA que solo abre el titular por escrito, con garantias no provistas declaradas y techo de veredicto PARTIAL. Escalon (a) cumplido; (b) primer uso real y (c) revision, pendientes",
+      "evidence": [
+        "references/adopcion-y-estado.md",
+        "SKILL.md",
+        "tests/test_v25_native_state.py"
+      ]
     }
   ]
 }

@@ -94,12 +94,20 @@ opt-in de archivos nuevos (`CREATE`, cuando el contrato la autoriza
 explícitamente) bajo contrato confiable externo; `scripts/teseo_state.py`
 gestiona la escritura validada de traza, inventario, snapshot, avance de
 contrato y espejo sin scripts ad-hoc. Cuando el entorno no permita enforcement
-verificable, **BLOCKED**: no habilitar escrituras directas como atajo.
+verificable, **BLOCKED**: no habilitar escrituras directas como atajo. Única
+excepción: el modo `CUSTODIA_GIT_AUTORIZADA` de `references/adopcion-y-estado.md`
+§6.5, que sólo abre el titular por escrito, declara las garantías no provistas y
+cuyo veredicto no pasa de `PARTIAL`.
 
 Fuera de un host POSIX (Linux, macOS, WSL) el runner y el guard responden
 `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`), no degradan. El
 descubrimiento (`discover.py`, `environment_probe.py`) sí funciona y declara en
-`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles.
+`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles; la
+traza y el inventario también se registran y validan fuera de POSIX
+(`teseo_state.py`, `process_trace.py`) con `confinement: PATH_CHECKS`. Con un
+proyecto nativo de Windows mide primero el preflight de
+`references/adopcion-y-estado.md` §6: qué corre en cada lado y si la compuerta
+puede lanzar el oráculo del proyecto.
 
 La inspección pasiva no debe ejecutar ejecutables encontrados en `PATH`, hooks,
 fsmonitor, filtros o scripts del proyecto. El guard neutraliza los filtros que el
@@ -471,7 +479,9 @@ oráculo que lo sostuvo.
   comandos que pintan un parche llevan `--no-ext-diff --no-textconv`: un diff
   ejecuta los drivers configurados en el repo analizado.
 - **PREPARE:** worktree add, branch nueva, commit de cambios verificados;
-  requiere alcance/plan aprobado y preflight/postflight por runner.
+  requiere alcance/plan aprobado y preflight/postflight por runner. En
+  `CUSTODIA_GIT_AUTORIZADA`, preflight y postflight con `git status --porcelain`
+  y el diff contra el alcance.
 - **DIAGNOSE:** bisect, cherry-pick -n, restore temporal y pruebas históricas:
   sólo en zona diagnóstica aislada con plan y sin tocar el baseline.
 - **PROTECTED:** switch/checkout del original, reset --hard, clean -fd,
