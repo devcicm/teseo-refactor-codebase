@@ -73,6 +73,18 @@
       "nombre": "Afirmacion sin implementacion o sin prueba",
       "prevencion": "CAPABILITIES.json separa probado, limitado, documentado y no implementado; todo claim con evidencia y test; los documentos heredados conservan su procedencia.",
       "ejemplo": "paridad.md listaba 7 comparadores y existian 5; CAPABILITIES omitia tres scripts, uno de ellos el unico que ejecutaba programas."
+    },
+    {
+      "id": "FLUJO_Y_CONSOLA",
+      "nombre": "Ruptura de flujo de negocio, paridad FE/BE o errores en consola del navegador",
+      "prevencion": "Registrar todos los flujos en workflow_check.py con servicios internos/externos declarados, paridad estricta de formularios/esquemas/tipado y captura obligatoria de errores de consola/red en navegador real (browser-use).",
+      "ejemplo": "Un formulario enviaba monto como string en vez de number o el navegador arrojaba TypeError/404 en consola aunque la ruta devolvia HTTP 200."
+    },
+    {
+      "id": "RECURSO",
+      "nombre": "Recurso, herramienta o dependencia requerida ausente",
+      "prevencion": "Comprobar pasivamente requiredResources con workflow_check.py --check-resources; ante ausencia emitir RESOURCE_MISSING_ASK_PERMISSION y pedir autorizacion al dueno antes de instalar o continuar.",
+      "ejemplo": "Faltaba browser-use o Playwright para validar E2E y se intento sustituir silenciosamente por curl."
     }
   ]
 }

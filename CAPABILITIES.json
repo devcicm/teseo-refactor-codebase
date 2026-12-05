@@ -383,6 +383,45 @@
         "references/paridad-de-modos-y-redaccion.md",
         "SKILL.md"
       ]
+    },
+    {
+      "id": "MULTI_WORKFLOW_BUSINESS_LOGIC",
+      "status": "TESTED_SCOPE",
+      "claim": "Registro y verificacion de multiples flujos de logica de negocio (workflows[] con aislamiento, encadenamiento de estado/tokens en loopback redactando secretos, paridad estricta FE/BE de formularios, esquemas y tipado, catalogo de servicios internos/externos con isolationPolicy y declaracion explicita de permitido, prohibido y deuda tecnica)",
+      "evidence": [
+        "scripts/workflow_check.py",
+        "references/flujos-iso-y-browser.md",
+        "tests/test_v25_workflows.py"
+      ]
+    },
+    {
+      "id": "BROWSER_E2E_CONSOLE_GATE",
+      "status": "TESTED_SCOPE",
+      "claim": "Validador determinista de evidencia E2E de navegador agentico (browser-use, Playwright, etc.): rechaza sustitucion por curl, exige captura activa de consola y red, y bloquea ante consoleErrors, pageErrors, failedRequests (4xx/5xx) o aserciones DOM fallidas. No lanza un navegador por si mismo",
+      "evidence": [
+        "scripts/workflow_check.py",
+        "references/flujos-iso-y-browser.md",
+        "tests/test_v25_workflows.py"
+      ]
+    },
+    {
+      "id": "RESOURCE_PERMISSION_GATE",
+      "status": "TESTED_SCOPE",
+      "claim": "Comprobacion pasiva de herramientas, modulos Python, archivos y variables de entorno requeridos (--check-resources): ante cualquier ausencia devuelve BLOCKED (RESOURCE_MISSING_ASK_PERMISSION) con solicitud estructurada de permiso al dueno; nunca instala automaticamente ni finge VERIFIED",
+      "evidence": [
+        "scripts/workflow_check.py",
+        "references/flujos-iso-y-browser.md",
+        "tests/test_v25_workflows.py"
+      ]
+    },
+    {
+      "id": "ISO25010_SDLC_ALIGNMENT",
+      "status": "DOCUMENTED_PROCEDURE",
+      "claim": "Alineacion operativa del ciclo de vida completo de Teseo (Fases 0A-5, greenfield y brownfield) con el modelo de calidad ISO/IEC 25010 (Mantenibilidad, Adecuacion Funcional, Fiabilidad, Compatibilidad y Seguridad) y referencia a ISO/IEC/IEEE 12207. Disciplina de ingenieria verificable, no certificacion ISO acreditada",
+      "evidence": [
+        "references/flujos-iso-y-browser.md",
+        "SKILL.md"
+      ]
     }
   ]
 }

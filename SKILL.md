@@ -221,6 +221,41 @@ traza y compuerta para greenfield). Detalle y ejemplos en
     terminal; `RECOVERED` exige nuevo `stepId`), y rehidratar con
     `teseo_state.py brief --max-bytes` para nunca desbordar el presupuesto de
     contexto cargando trazas o logs completos.
+27. **Paridad estricta FE ↔ BE de formularios, esquemas y tipado:** los campos,
+    esquemas (`formSchema`, `requestSchema`, `responseSchema`, `consumerExpectedFields`),
+    tipado estricto (`boolean != integer`, `float != integer`), configuraciones y
+    variables de entorno deben coincidir en ambos lados sin campos no declarados
+    ni divergencias de tipo (`scripts/workflow_check.py`).
+28. **Catálogo obligatorio de servicios internos y externos:** todo servicio
+    (API/servidor interno o externo) que participe en un flujo debe declararse
+    explícitamente en `services[]` (cero servicios fantasma). Todo servicio
+    `external` exige `isolationPolicy` (mock/sandbox/stub) y no se invoca en
+    vivo sin autorización explícita.
+29. **Declaración explícita de permitido, prohibido y deuda técnica:** declarar
+    en `governance` qué está permitido (`permitted[]`), qué está prohibido
+    (`prohibited[]`) y qué deuda técnica conocida queda registrada
+    (`technicalDebt[]` con `id`, `area`, `description`, `impact`, `mitigationPlan`).
+30. **Verificación agéntica `browser-use` E2E y captura obligatoria de errores de consola:**
+    en flujos interactivos web (`requiresBrowserE2E: true`), validar con
+    navegador real (jamás sustituir por `curl`) activando captura de consola y
+    red (`consoleCaptureEnabled: true`, `networkCaptureEnabled: true`). Cualquier
+    error de consola (`consoleErrors`), excepción de página (`pageErrors`),
+    petición fallida (`4xx`/`5xx`) o aserción DOM rota bloquea (`BLOCKED`) hasta
+    corregirse.
+31. **Compuerta de recursos faltantes (`RESOURCE_MISSING_ASK_PERMISSION`):**
+    si falta una herramienta, runtime, librería o recurso necesario (p. ej.
+    `browser-use`, Playwright, navegador, fixture o variable requerida), detener
+    la ejecución, declararlo explícitamente y **pedir permiso al dueño** para
+    obtenerlo/instalarlo o para que el dueño lo provea. Prohibido auto-instalar
+    en silencio o fingir `VERIFIED`.
+32. **Registro multi-flujo de lógica de negocio y alineación ISO/IEC 25010:**
+    registrar y reproducir todos los flujos de negocio del sistema/workspace
+    (`workflows[]` con precondiciones, aislamiento entre flujos y estado final
+    esperado) y alinear operativamente todo el ciclo de vida (Fases 0A–5,
+    greenfield y brownfield) con las características de calidad de **ISO/IEC 25010**
+    (Mantenibilidad: Modularidad, Reusabilidad, Analizabilidad, Modificabilidad,
+    Testabilidad; más Adecuación Funcional, Fiabilidad, Compatibilidad y Seguridad),
+    sin afirmar certificación ISO acreditada. Ver `references/flujos-iso-y-browser.md`.
 
 ## Clasificación obligatoria del cambio (v2.3)
 
