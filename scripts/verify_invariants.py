@@ -4,17 +4,20 @@
 No dynamic Python evaluation, no shell execution. A passing result only
 verifies the named observations, never universal program equivalence.
 
-Implemented comparators: exact, ordered, unordered, numeric_tolerance and
-resource_non_regression. references/paridad.md also names `normalized` and
-`schema`; they are NOT implemented and report UNVERIFIED, never green.
+Implemented comparators: exact, normalized, ordered, unordered, schema,
+numeric_tolerance and resource_non_regression.
 """
 from __future__ import annotations
 import argparse
 import json
 import math
 from pathlib import Path
+import re
 
-COMPARATORS = ('exact', 'ordered', 'unordered', 'numeric_tolerance', 'resource_non_regression')
+COMPARATORS = (
+    'exact', 'normalized', 'ordered', 'unordered', 'schema',
+    'numeric_tolerance', 'resource_non_regression',
+)
 
 
 class ContractError(ValueError):
@@ -29,10 +32,71 @@ def canonical(value) -> str:
         raise ContractError('NON_JSON_OBSERVATION') from exc
 
 
+def _schema_of(value):
+    """Strict structural JSON schema: distinguishes bool, int, float, str, list, dict, null."""
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'boolean'
+    if isinstance(value, int):
+        return 'integer'
+    if isinstance(value, float):
+        return 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, list):
+        return ['array', [_schema_of(v) for v in value]]
+    if isinstance(value, dict):
+        return {k: _schema_of(v) for k, v in sorted(value.items())}
+    raise ContractError('NON_JSON_OBSERVATION')
+
+
+def _apply_normalizer(value, compiled_rules):
+    if isinstance(value, str):
+        out = value
+        for rx, repl in compiled_rules:
+            out = rx.sub(repl, out)
+        return out
+    if isinstance(value, list):
+        return [_apply_normalizer(v, compiled_rules) for v in value]
+    if isinstance(value, dict):
+        return {k: _apply_normalizer(v, compiled_rules) for k, v in value.items()}
+    return value
+
+
+def _compile_normalizer_rules(spec):
+    rules = spec.get('rules')
+    if not isinstance(rules, list) or not rules:
+        raise ContractError('NORMALIZED_REQUIRES_RULES')
+    compiled = []
+    for r in rules:
+        if not isinstance(r, dict):
+            raise ContractError('BAD_NORMALIZER_RULE')
+        pat = r.get('pattern')
+        repl = r.get('replacement')
+        just = r.get('justification')
+        counter = r.get('counterexample')
+        if (not isinstance(pat, str) or not pat or not isinstance(repl, str)
+                or not isinstance(just, str) or not just.strip()
+                or not isinstance(counter, str) or not counter):
+            raise ContractError('INCOMPLETE_NORMALIZER_RULE')
+        try:
+            rx = re.compile(pat)
+        except re.error as exc:
+            raise ContractError('INVALID_NORMALIZER_REGEX') from exc
+        if rx.search(counter) is not None:
+            raise ContractError('NORMALIZER_COUNTEREXAMPLE_MATCHED')
+        compiled.append((rx, repl))
+    return compiled
+
+
 def compare(spec, before, after):
     kind = spec.get('comparator')
     if kind == 'exact':
         return canonical(before) == canonical(after)
+    if kind == 'normalized':
+        rules = _compile_normalizer_rules(spec)
+        return canonical(_apply_normalizer(before, rules)) == canonical(_apply_normalizer(after, rules))
     if kind == 'ordered':
         if not isinstance(before, list) or not isinstance(after, list):
             raise ContractError('ORDERED_REQUIRES_ARRAYS')
@@ -41,6 +105,8 @@ def compare(spec, before, after):
         if not isinstance(before, list) or not isinstance(after, list):
             raise ContractError('UNORDERED_REQUIRES_ARRAYS')
         return sorted(canonical(v) for v in before) == sorted(canonical(v) for v in after)
+    if kind == 'schema':
+        return canonical(_schema_of(before)) == canonical(_schema_of(after))
     if kind == 'numeric_tolerance':
         epsilon = spec.get('epsilon')
         if not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool) or not math.isfinite(epsilon) or epsilon < 0:

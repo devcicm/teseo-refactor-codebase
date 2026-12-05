@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Teseo v2.5: atomic local SQLite state snapshot, diff, and verified restore.
+
+Uses sqlite3.Connection.backup() in read-only URI mode on capture so the source
+database is never mutated or left with unexpected WAL files. Refuses remote
+database URIs (postgres://, mysql://, mongodb://, redis://, etc.) honestly with
+EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE instead of faking external rollback.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import urllib.parse
+
+SNAPSHOT_VERSION = 'teseo-sqlite-snapshot-v1'
+REMOTE_SCHEME_RE = re.compile(r'^(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|mssql|sqlserver|redis|rediss|amqp|amqps|kafka)://', re.I)
+
+
+class SnapshotError(ValueError):
+    pass
+
+
+def _reject_remote_target(db_arg: str) -> Path:
+    if REMOTE_SCHEME_RE.match(db_arg.strip()):
+        raise SnapshotError(f'EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE:{db_arg.split("://", 1)[0]}')
+    p = Path(db_arg).resolve()
+    if p.is_symlink():
+        raise SnapshotError('DB_PATH_IS_SYMLINK')
+    return p
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    return 'file:' + urllib.parse.quote(path.as_posix(), safe='/:') + '?mode=ro'
+
+
+def _inspect_sqlite(path: Path) -> dict:
+    if not path.is_file():
+        raise SnapshotError(f'DB_FILE_NOT_FOUND:{path}')
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
+    try:
+        cur = conn.cursor()
+        rows = cur.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+        tables = {}
+        for name, ddl in rows:
+            qname = '"' + name.replace('"', '""') + '"'
+            count = cur.execute(f'SELECT COUNT(*) FROM {qname}').fetchone()[0]
+            # Deterministic content digest over ordered rows
+            h = hashlib.sha256()
+            for row in cur.execute(f'SELECT * FROM {qname} ORDER BY rowid'):
+                h.update(json.dumps(list(row), ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+                h.update(b'\n')
+            tables[name] = {
+                'ddl': ddl or '',
+                'rowCount': count,
+                'rowsSha256': h.hexdigest(),
+            }
+        return tables
+    finally:
+        conn.close()
+
+
+def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
+    src_path = _reject_remote_target(db_arg)
+    if not src_path.is_file():
+        raise SnapshotError(f'DB_FILE_NOT_FOUND:{src_path}')
+    out_db = out_db.resolve()
+    meta_path = meta_path.resolve()
+    if out_db == src_path:
+        raise SnapshotError('SNAPSHOT_PATH_EQUALS_SOURCE_DB')
+    out_db.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_db.exists():
+        out_db.unlink()
+
+    src_conn = sqlite3.connect(_sqlite_ro_uri(src_path), uri=True)
+    dst_conn = sqlite3.connect(str(out_db))
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    tables = _inspect_sqlite(out_db)
+    snap_sha = _sha256_file(out_db)
+    meta = {
+        'version': SNAPSHOT_VERSION,
+        'engine': 'sqlite3',
+        'sourceDb': str(src_path),
+        'snapshotDb': str(out_db),
+        'snapshotSha256': snap_sha,
+        'tables': tables,
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return {'status': 'VERIFIED', 'action': 'capture', 'meta': meta}
+
+
+def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
+    target = _reject_remote_target(db_arg)
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+    if meta.get('version') != SNAPSHOT_VERSION:
+        raise SnapshotError('BAD_SNAPSHOT_META_VERSION')
+    expected_tables = meta.get('tables', {})
+    current_tables = _inspect_sqlite(target)
+
+    diffs: list[str] = []
+    for name in sorted(set(expected_tables) | set(current_tables)):
+        if name not in current_tables:
+            diffs.append(f'TABLE_DROPPED:{name}')
+        elif name not in expected_tables:
+            diffs.append(f'TABLE_ADDED:{name}')
+        else:
+            exp, cur = expected_tables[name], current_tables[name]
+            if exp['ddl'] != cur['ddl']:
+                diffs.append(f'SCHEMA_DRIFT:{name}')
+            if exp['rowCount'] != cur['rowCount']:
+                diffs.append(f'ROW_COUNT_DRIFT:{name}:before={exp["rowCount"]},after={cur["rowCount"]}')
+            elif exp['rowsSha256'] != cur['rowsSha256']:
+                diffs.append(f'ROW_CONTENT_DRIFT:{name}')
+    return {
+        'status': 'BLOCKED' if diffs else 'VERIFIED',
+        'action': 'diff',
+        'db': str(target),
+        'diffs': diffs,
+        'tablesChecked': len(expected_tables),
+    }
+
+
+def restore_snapshot(meta_path: Path, db_arg: str) -> dict:
+    target = _reject_remote_target(db_arg)
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+    if meta.get('version') != SNAPSHOT_VERSION:
+        raise SnapshotError('BAD_SNAPSHOT_META_VERSION')
+    snap_db = Path(meta['snapshotDb']).resolve()
+    if not snap_db.is_file():
+        raise SnapshotError(f'SNAPSHOT_FILE_MISSING:{snap_db}')
+    actual_sha = _sha256_file(snap_db)
+    if actual_sha != meta.get('snapshotSha256'):
+        raise SnapshotError('SNAPSHOT_SHA256_MISMATCH')
+
+    src_conn = sqlite3.connect(_sqlite_ro_uri(snap_db), uri=True)
+    dst_conn = sqlite3.connect(str(target))
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    verify = diff_snapshot(meta_path, str(target))
+    if verify['status'] != 'VERIFIED':
+        raise SnapshotError('RESTORE_VERIFICATION_FAILED:' + ','.join(verify['diffs']))
+    return {'status': 'VERIFIED', 'action': 'restore', 'db': str(target), 'restoredFrom': str(snap_db)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    c = sub.add_parser('capture')
+    c.add_argument('--db', required=True)
+    c.add_argument('--out', required=True, type=Path)
+    c.add_argument('--meta', required=True, type=Path)
+
+    d = sub.add_parser('diff')
+    d.add_argument('--meta', required=True, type=Path)
+    d.add_argument('--db', required=True)
+
+    r = sub.add_parser('restore')
+    r.add_argument('--meta', required=True, type=Path)
+    r.add_argument('--db', required=True)
+
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == 'capture':
+            report = capture_snapshot(a.db, a.out, a.meta)
+        elif a.cmd == 'diff':
+            report = diff_snapshot(a.meta, a.db)
+        else:
+            report = restore_snapshot(a.meta, a.db)
+    except (SnapshotError, sqlite3.Error, OSError, ValueError, KeyError) as exc:
+        print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report['status'] == 'VERIFIED' else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

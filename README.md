@@ -55,7 +55,10 @@ scripts/
   teseo_runner.py           # primitivas de edición y recuperación acotadas
   verify_invariants.py      # comparadores de invariantes observados
   contract_check.py         # contratos productor-consumidor (API, endpoint, controlador, HTML y BD)
+  contract_extract.py       # extractor estático de rutas/formularios desde código y reconciliador con contratos
   workflow_check.py         # registro multi-flujo de negocio, servicios int/ext, browser-use consola y compuerta de recursos
+  state_snapshot.py         # snapshot/diff/restore atómico de SQLite local con SHA-256 (rechaza BDs remotas)
+  sdlc_audit.py             # auditor automatizado Fases 0A-5 y matriz operativa ISO/IEC 25010
   evidence_graph.py         # esquema / relaciones de evidencia
   version_audit.py          # contrato de versión/propósito de la skill
   process_trace.py          # valida la traza del proceso y el inventario de piezas (solo lectura)

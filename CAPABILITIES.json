@@ -100,10 +100,11 @@
     {
       "id": "INVARIANT_VERIFIER",
       "status": "TESTED_SCOPE",
-      "claim": "Cinco comparadores; exact es estricto por tipo JSON. normalized y schema de paridad.md NO estan implementados",
+      "claim": "Siete comparadores (exact, normalized con contraejemplo verificado, ordered solo arrays, unordered, schema estricto por tipo JSON, numeric_tolerance y resource_non_regression); exact y schema distinguen 1, 1.0 y true; --strict-critical bloquea invariantes criticos UNVERIFIED",
       "evidence": [
         "scripts/verify_invariants.py",
-        "tests/test_v25_adversarial.py"
+        "tests/test_v25_adversarial.py",
+        "tests/test_v25_phase_a.py"
       ]
     },
     {
@@ -416,11 +417,31 @@
     },
     {
       "id": "ISO25010_SDLC_ALIGNMENT",
-      "status": "DOCUMENTED_PROCEDURE",
-      "claim": "Alineacion operativa del ciclo de vida completo de Teseo (Fases 0A-5, greenfield y brownfield) con el modelo de calidad ISO/IEC 25010 (Mantenibilidad, Adecuacion Funcional, Fiabilidad, Compatibilidad y Seguridad) y referencia a ISO/IEC/IEEE 12207. Disciplina de ingenieria verificable, no certificacion ISO acreditada",
+      "status": "TESTED_SCOPE",
+      "claim": "Auditor ejecutable sdlc_audit.py que verifica presencia y validez de artefactos en Fases 0A-5 (AS-IS, seguridad de entorno, contrato, flujos, traza, evaluador externo y AS-BUILT) y reporta cobertura operativa por caracteristica ISO/IEC 25010 (ref. ISO/IEC/IEEE 12207). Disciplina verificable, nunca certificacion ISO acreditada",
       "evidence": [
+        "scripts/sdlc_audit.py",
         "references/flujos-iso-y-browser.md",
-        "SKILL.md"
+        "SKILL.md",
+        "tests/test_v25_phase_a.py"
+      ]
+    },
+    {
+      "id": "SOURCE_CONTRACT_EXTRACTOR",
+      "status": "TESTED_SCOPE",
+      "claim": "Extractor estatico contract_extract.py que lee rutas/controladores (Python AST y JS/TS regex) y formularios/fetch HTML sin ejecutar codigo, reconciliando desfases codigo <-> contrato JSON (rutas faltantes, campos de formulario divergentes y rutas no declaradas). Limitado a rutas y formularios literales",
+      "evidence": [
+        "scripts/contract_extract.py",
+        "tests/test_v25_phase_a.py"
+      ]
+    },
+    {
+      "id": "LOCAL_SQLITE_STATE_SNAPSHOT",
+      "status": "TESTED_SCOPE",
+      "claim": "Snapshot atomico en modo solo lectura (sqlite3.Connection.backup), diff de esquema/filas y restore verificado por SHA-256 para bases SQLite locales; rechaza URIs remotas (Postgres/MySQL/Redis) con EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE",
+      "evidence": [
+        "scripts/state_snapshot.py",
+        "tests/test_v25_phase_a.py"
       ]
     }
   ]

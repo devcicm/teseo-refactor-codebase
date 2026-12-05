@@ -17,10 +17,12 @@ contrato de prueba y debe quedar documentada.
 7. `resource_non_regression`: para Q(P), compara una métrica con una relación
    (`<=`, estabilidad, ausencia de crecimiento), no necesariamente igualdad.
 
-> Nota v2.5: `scripts/verify_invariants.py` implementa 1, 3, 4, 6 y 7. `exact`
-> es estricto por tipo JSON (`1`, `1.0` y `true` son observaciones distintas).
-> `normalized` y `schema` no están implementados y responden `UNVERIFIED`; una
-> normalización declarada debe aplicarse antes de suministrar las observaciones.
+> Nota v2.5.1: `scripts/verify_invariants.py` implementa los 7 comparadores
+> (`exact`, `normalized`, `ordered`, `unordered`, `schema`, `numeric_tolerance`
+> y `resource_non_regression`). `exact` y `schema` son estrictos por tipo JSON
+> (`1`, `1.0` y `true` son distintos); `ordered` exige arrays; `normalized`
+> exige reglas declarativas con `pattern`, `replacement`, `justification` y un
+> `counterexample` verificado que NO coincida con `pattern` (Regla 3).
 
 ## Regla 2 — nondeterminismo permitido no significa campo irrelevante
 
