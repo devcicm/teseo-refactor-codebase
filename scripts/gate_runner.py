@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import check_contract, Blocked
 from path_policy import components, is_link_or_junction, Denied
+import sandbox_check
 from teseo_runner import (acquire_lock, acquire_worktree_lock, append_ledger, load_contract,
                           now, read_ledger)
 
@@ -43,6 +44,9 @@ def load_gate(c):
     commands = gate.get('commands')
     if not isinstance(commands, list) or not commands:
         raise Blocked('EMPTY_GATE')
+    require_sandbox = gate.get('requireSandbox', False)
+    if not isinstance(require_sandbox, bool):
+        raise Blocked('BAD_REQUIRE_SANDBOX')
     names = set()
     validated = []
     for command in commands:
@@ -58,6 +62,10 @@ def load_gate(c):
         if (not isinstance(argv, list) or not argv
                 or any(not isinstance(arg, str) or not arg for arg in argv)):
             raise Blocked('BAD_GATE_ARGV')
+        if require_sandbox:
+            sb = sandbox_check.verify_argv(argv)
+            if sb['status'] != 'VERIFIED':
+                raise Blocked('GATE_SANDBOX_REQUIRED:' + name + ':' + ','.join(sb['problems']))
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not COMMAND_TIMEOUT[0] <= timeout <= COMMAND_TIMEOUT[1]:
             raise Blocked('BAD_GATE_TIMEOUT')
         if cwd != '.':

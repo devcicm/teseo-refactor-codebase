@@ -443,6 +443,35 @@
         "scripts/state_snapshot.py",
         "tests/test_v25_phase_a.py"
       ]
+    },
+    {
+      "id": "WORKTREE_LIVE_COLLISION_GUARD",
+      "status": "TESTED_SCOPE",
+      "claim": "Detector worktree_guard.py (POSIX + /usr/bin/git) que escanea todos los worktrees registrados buscando colisiones vivas de archivos (LIVE_WORKTREE_FILE_COLLISION) y gestiona reclamos exclusivos con fcntl.flock fuera del worktree (stateDir). Coordinacion local de un mismo host, no distribuida",
+      "evidence": [
+        "scripts/worktree_guard.py",
+        "tests/test_v25_phase_b.py"
+      ]
+    },
+    {
+      "id": "GATE_SANDBOX_WRAPPER_VERIFIER",
+      "status": "TESTED_SCOPE",
+      "claim": "Verificador sandbox_check.py e integracion opt-in requireSandbox en gate_runner.py (paridad plan/run): valida que cada comando este envuelto en docker/podman (--network=none, sin --privileged ni root mount), bwrap, firejail o unshare, y exige permiso si falta el binario. No implementa sandbox de kernel en Python",
+      "evidence": [
+        "scripts/sandbox_check.py",
+        "scripts/gate_runner.py",
+        "tests/test_v25_phase_b.py"
+      ]
+    },
+    {
+      "id": "BROWSER_CAPTURE_SIGNING_BRIDGE",
+      "status": "TESTED_SCOPE",
+      "claim": "Puente opt-in browser_capture.py sin dependencias top-level: comprueba pasivamente drivers reales (playwright/browser-use) emitiendo RESOURCE_MISSING_ASK_PERMISSION si faltan; en --run captura errores de consola, pageerror y red >=400 sobre loopback y firma browser_evidence.json con SHA-256 compatible con workflow_check.py",
+      "evidence": [
+        "scripts/browser_capture.py",
+        "scripts/workflow_check.py",
+        "tests/test_v25_phase_b.py"
+      ]
     }
   ]
 }
