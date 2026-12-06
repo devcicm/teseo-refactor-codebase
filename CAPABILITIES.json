@@ -474,6 +474,16 @@
       ]
     },
     {
+      "id": "TEST_CORRELATION_GRAPH",
+      "status": "TESTED_SCOPE",
+      "claim": "Grafo de correlacion de pruebas test_map.py (teseo-test-graph-v1): mapea cada test a su dominio (frontend/backend/service/e2e), componente, serviceId y archivos cubiertos, rechaza pruebas huerfanas y selecciona solo el subconjunto acotado afectado por dominio, componente, servicio o archivos modificados (reportando archivos sin cobertura como UNCOVERED)",
+      "evidence": [
+        "scripts/test_map.py",
+        "SKILL.md",
+        "tests/test_v25_test_map.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",

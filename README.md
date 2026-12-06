@@ -58,6 +58,7 @@ scripts/
   contract_check.py         # contratos productor-consumidor (API, endpoint, controlador, HTML y BD)
   contract_extract.py       # extractor estático de rutas/formularios desde código y reconciliador con contratos
   workflow_check.py         # registro multi-flujo de negocio, servicios int/ext, browser-use consola y compuerta de recursos
+  test_map.py               # grafo de correlación de pruebas por dominio/servicio/componente para ejecución acotada
   browser_capture.py        # captura opt-in con driver real de navegador (Playwright/browser-use) y firma SHA-256
   worktree_guard.py         # detección de colisiones vivas entre worktrees y reclamos cooperativos con flock
   sandbox_check.py          # verificador de envoltorios de sandbox OS (docker/podman/bwrap/firejail/unshare)

@@ -437,11 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.observations and a.base_url:
         ap.error('specify either --observations or --base-url, not both')
     try:
-        contract = _strict_json(a.contract.read_text(encoding='utf-8'))
+        contract = _strict_json(a.contract.read_text(encoding='utf-8-sig'))
         if a.base_url:
             report = fetch_live_observations(contract, a.base_url, timeout=a.timeout, allow_remote=a.allow_remote)
         elif a.observations:
-            obs = _strict_json(a.observations.read_text(encoding='utf-8'))
+            obs = _strict_json(a.observations.read_text(encoding='utf-8-sig'))
             report = verify_observations(contract, obs)
         else:
             report = validate_contract_alignment(contract)

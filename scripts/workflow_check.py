@@ -49,6 +49,10 @@ REGISTRY_VERSION = 'teseo-workflow-registry-v1'
 HTTP_METHODS = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'}
 JSON_TYPES = {'string', 'integer', 'number', 'boolean', 'array', 'object', 'null'}
 SERVICE_KINDS = {'internal', 'external'}
+SERVICE_CATEGORIES = {
+    'api', 'business_logic', 'billing', 'auth', 'cloud',
+    'storage', 'messaging', 'worker', 'ui',
+}
 SERVICE_PROTOCOLS = {'http', 'https', 'grpc', 'ws', 'wss', 'queue', 'db', 'ipc', 'browser'}
 STEP_KINDS = {'ui_form', 'api', 'controller', 'persistence', 'event', 'browser_action'}
 RESOURCE_KINDS = {'cli', 'python_module', 'file', 'env_var'}
@@ -283,11 +287,14 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 problems.append(f'{tag}:BAD_OR_DUPLICATE_ID')
                 continue
             kind = svc.get('kind')
+            category = svc.get('category', 'api')
             protocol = svc.get('protocol')
             if not _non_empty_str(svc.get('name')):
                 problems.append(f'{sid}:MISSING_SERVICE_NAME')
             if kind not in SERVICE_KINDS:
                 problems.append(f'{sid}:BAD_SERVICE_KIND')
+            if category not in SERVICE_CATEGORIES:
+                problems.append(f'{sid}:BAD_SERVICE_CATEGORY:{category}')
             if protocol not in SERVICE_PROTOCOLS:
                 problems.append(f'{sid}:BAD_SERVICE_PROTOCOL')
             if not _non_empty_str(svc.get('endpointOrHost')):
@@ -295,7 +302,7 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
             if not _non_empty_str(svc.get('owner')):
                 problems.append(f'{sid}:MISSING_SERVICE_OWNER')
             iso_policy = svc.get('isolationPolicy')
-            if kind == 'external' and not _non_empty_str(iso_policy):
+            if (kind == 'external' or category == 'cloud') and not _non_empty_str(iso_policy):
                 problems.append(f'{sid}:EXTERNAL_SERVICE_WITHOUT_ISOLATION_POLICY')
             req_env = svc.get('requiredEnvVars', [])
             if not isinstance(req_env, list) or any(not _non_empty_str(k) for k in req_env):
@@ -309,6 +316,7 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 'id': sid,
                 'name': svc.get('name'),
                 'kind': kind,
+                'category': category,
                 'protocol': protocol,
                 'endpointOrHost': svc.get('endpointOrHost'),
                 'owner': svc.get('owner'),
@@ -579,6 +587,17 @@ def validate_browser_evidence(workflows_by_id: dict[str, dict], browser_evidence
                 if not isinstance(da, dict) or da.get('passed') is not True:
                     local.append(f'BROWSER_DOM_ASSERTION_FAILED:{idx}')
 
+        # Optional page-fingerprint replay check: reference vs observed must be distinct objects
+        ref_fp = ev.get('referenceFingerprints')
+        obs_fp = ev.get('observedFingerprints')
+        if ref_fp is not None or obs_fp is not None:
+            if not isinstance(ref_fp, list) or not isinstance(obs_fp, list) or not ref_fp or not obs_fp:
+                local.append('BAD_BROWSER_FINGERPRINTS')
+            elif ev.get('referenceSource') and ev.get('referenceSource') == ev.get('observedSource'):
+                local.append('BROWSER_FINGERPRINT_SELF_COMPARISON')
+            elif ref_fp != obs_fp:
+                local.append('BROWSER_FINGERPRINT_MISMATCH')
+
         for p in local:
             problems.append(f'{wid}:{p}')
         results.append({
@@ -764,7 +783,7 @@ def replay_live_workflows(registry: dict, base_url: str, *, timeout: int = 10,
         wf_obs: dict[str, dict] = {}
         for step in wf['steps']:
             svc = services[step['serviceId']]
-            if svc['kind'] == 'external' and not allow_external:
+            if (svc['kind'] == 'external' or svc.get('category') == 'cloud') and not allow_external:
                 raise WorkflowError(f'EXTERNAL_SERVICE_LIVE_CALL_REFUSED:{wid}.{step["id"]}:{svc["id"]}')
             if not step['method'] or not step['path']:
                 continue
@@ -835,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error('specify either --observations or --base-url, not both')
 
     try:
-        registry = _strict_json(a.registry.read_text(encoding='utf-8'))
+        registry = _strict_json(a.registry.read_text(encoding='utf-8-sig'))
         env_keys = None
         if a.env_keys is not None:
             env_keys = {k.strip() for k in a.env_keys.split(',') if k.strip()}
@@ -857,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
                 actual_hex = hashlib.sha256(raw_browser).hexdigest()
                 if actual_hex != expected_hex:
                     raise WorkflowError(f'BROWSER_EVIDENCE_SHA256_MISMATCH:expected={expected_hex},actual={actual_hex}')
-            browser_ev = _strict_json(raw_browser.decode('utf-8'))
+            browser_ev = _strict_json(raw_browser.decode('utf-8-sig'))
         elif a.browser_evidence_sha256 is not None:
             raise WorkflowError('BROWSER_EVIDENCE_SHA256_WITHOUT_FILE')
 
@@ -868,7 +887,7 @@ def main(argv: list[str] | None = None) -> int:
                 browser_evidence=browser_ev, available_env_keys=env_keys,
             )
         elif a.observations:
-            obs = _strict_json(a.observations.read_text(encoding='utf-8'))
+            obs = _strict_json(a.observations.read_text(encoding='utf-8-sig'))
             report = verify_workflow_observations(
                 registry, obs, browser_evidence=browser_ev, available_env_keys=env_keys,
             )

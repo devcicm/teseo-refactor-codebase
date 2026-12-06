@@ -186,7 +186,7 @@ def _reject_duplicates(pairs):
 
 def load_observation(path):
     """RFC 8259 strict: UTF-8, no NaN/Infinity, no duplicate keys."""
-    return json.loads(Path(path).read_text(encoding='utf-8'),
+    return json.loads(Path(path).read_text(encoding='utf-8-sig'),
                       parse_constant=_reject_constant, object_pairs_hook=_reject_duplicates)
 
 

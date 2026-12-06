@@ -517,6 +517,47 @@ class WorkflowCheckTests(unittest.TestCase):
         self.assertEqual(br['status'], 'BLOCKED')
         self.assertIn('billing-charge:OVERBROAD_ALLOWED_CONSOLE_PATTERN', br['problems'])
 
+    def test_service_categories_cloud_isolation_browser_fingerprints_and_utf8_bom(self):
+        reg = _base_registry()
+        reg['services'][0]['category'] = 'auth'
+        reg['services'][1]['category'] = 'billing'
+        reg['services'][2]['category'] = 'cloud'
+        # Cloud service without isolationPolicy must BLOCK even if kind='internal'
+        reg['services'][2]['kind'] = 'internal'
+        reg['services'][2].pop('isolationPolicy')
+        res = wc.validate_registry(reg)
+        self.assertEqual(res['status'], 'BLOCKED')
+        self.assertIn('stripe-gateway:EXTERNAL_SERVICE_WITHOUT_ISOLATION_POLICY', res['problems'])
+
+        # Browser page-fingerprint self-comparison and mismatch detection
+        reg['services'][2]['isolationPolicy'] = 'local-cloud-emulator'
+        wfs = wc.validate_registry(reg)['_workflows_by_id']
+        ev = _clean_browser_evidence()
+        ev['billing-charge']['referenceSource'] = 'run-1'
+        ev['billing-charge']['observedSource'] = 'run-1'
+        ev['billing-charge']['referenceFingerprints'] = ['a1b2c3d4']
+        ev['billing-charge']['observedFingerprints'] = ['a1b2c3d4']
+        self_cmp = wc.validate_browser_evidence(wfs, ev)
+        self.assertEqual(self_cmp['status'], 'BLOCKED')
+        self.assertIn('billing-charge:BROWSER_FINGERPRINT_SELF_COMPARISON', self_cmp['problems'])
+
+        ev['billing-charge']['observedSource'] = 'run-2'
+        ev['billing-charge']['observedFingerprints'] = ['deadbeef']
+        mismatch = wc.validate_browser_evidence(wfs, ev)
+        self.assertEqual(mismatch['status'], 'BLOCKED')
+        self.assertIn('billing-charge:BROWSER_FINGERPRINT_MISMATCH', mismatch['problems'])
+
+        # UTF-8 BOM tolerance on CLI JSON input (Windows PowerShell E23 regression)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'bom_reg.json'
+            reg['services'] = [s for s in reg['services'] if s['id'] != 'stripe-gateway']
+            p.write_bytes(b'\xef\xbb\xbf' + json.dumps(reg).encode('utf-8'))
+            proc = subprocess.run(
+                [sys.executable, str(WORKFLOW_CHECK), '--registry', str(p)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,20 +38,25 @@ class VersionContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             import shutil
             d=Path(td)
-            for name in ['SKILL.md','README.md','VERSION.json','CAPABILITIES.json','crear_skill_refactor_v2.5.py']:
+            is_src = version_audit._is_source_repo(version_audit.ROOT)
+            base_files = ['SKILL.md','VERSION.json','CAPABILITIES.json'] + (['README.md','crear_skill_refactor_v2.5.py'] if is_src else [])
+            for name in base_files:
                 shutil.copy2(version_audit.ROOT/name,d/name)
             for directory in ['references','scripts','tests']:
                 shutil.copytree(version_audit.ROOT/directory,d/directory)
             # encoding explicito: sin el, un Windows estandar escribe cp1252 y el
-            # auditor (que lee UTF-8) ve un README ilegible en vez de otra version.
-            (d/'README.md').write_text('# Teseo — refactor v0.0.0\n',encoding='utf-8')
-            self.assertIn('VERSION_MISMATCH_README.md',version_audit.audit_self(d))
+            # auditor (que lee UTF-8) ve un documento ilegible en vez de otra version.
+            target_doc = 'README.md' if is_src else 'SKILL.md'
+            (d/target_doc).write_text('# Teseo — refactor v0.0.0\n',encoding='utf-8')
+            self.assertIn(f'VERSION_MISMATCH_{target_doc}',version_audit.audit_self(d))
     def test_self_check_verifies_guard_protocols_by_behaviour(self):
         # Text matching in the source cannot tell what the guard accepts.
         with tempfile.TemporaryDirectory() as td:
             import shutil
             d=Path(td)
-            for name in ['SKILL.md','README.md','VERSION.json','CAPABILITIES.json','crear_skill_refactor_v2.5.py']:
+            is_src = version_audit._is_source_repo(version_audit.ROOT)
+            base_files = ['SKILL.md','VERSION.json','CAPABILITIES.json'] + (['README.md','crear_skill_refactor_v2.5.py'] if is_src else [])
+            for name in base_files:
                 shutil.copy2(version_audit.ROOT/name,d/name)
             for directory in ['references','scripts','tests']:
                 shutil.copytree(version_audit.ROOT/directory,d/directory)
@@ -98,6 +103,7 @@ class VersionContractTest(unittest.TestCase):
                 # tomllib is 3.11+: a missing parser is a reportable gap, not a traceback.
                 self.assertEqual(item['parse_status'],'UNVERIFIED')
                 self.assertIn('3.11',item['parse_reason'])
+    @unittest.skipUnless(version_audit._is_source_repo(version_audit.ROOT), 'packager only exists in source repo')
     def test_package_ships_every_reference_file(self):
         # 2.5.0 shipped without references/cataloga-problemas.json, which
         # SKILL.md, plantillas.md and process_trace.py --catalog rely on.

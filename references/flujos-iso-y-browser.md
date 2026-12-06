@@ -36,12 +36,20 @@ Todo paso que cruce la frontera cliente/formulario ↔ endpoint/controlador debe
 
 ## 3. Catálogo obligatorio de servicios internos y externos
 
-Todo servicio que participe en un flujo se registra en `services[]` distinguiendo explícitamente:
+Los contratos de servicio **no son el objetivo que el refactor cambia**, sino el **oráculo de punto a punto al compilar y arrancar** que demuestra que, tras el refactor, el sistema sigue conservando el mismo comportamiento (*¿sigue siendo el mismo barco de Teseo?*).
 
-- **`internal`**: APIs, controladores, bases de datos o servidores propios del repositorio/workspace.
-- **`external`**: servicios de terceros, pasarelas, brokers o servidores externos. **Todo servicio `external` exige `isolationPolicy`** (p. ej. `mock`, `sandbox`, `stub`, `local-emulator`). Sin política de aislamiento → `BLOCKED` (`EXTERNAL_SERVICE_WITHOUT_ISOLATION_POLICY`).
+Todo servicio que participe en un flujo se registra en `services[]` indicando `kind` (`internal` | `external`) y `category` (`api`, `business_logic`, `billing`, `auth`, `cloud`, `storage`, `messaging`, `worker`, `ui`):
 
-Durante una reproducción loopback (`--base-url`), `workflow_check.py` rechaza llamadas vivas a servicios `external` salvo bandera explícita `--allow-external`.
+- **`internal`**: servicios de API, lógica de negocio (p. ej. facturación, cobros, autenticación), workers o almacenamiento propios del repositorio/workspace.
+- **`external` o `category: "cloud"`**: servicios de terceros o nube (pasarelas, SaaS, buckets, auth/correo en la nube, brokers externos). **Todo servicio `external` o `cloud` exige `isolationPolicy`** (p. ej. `mock`, `sandbox`, `stub`, `local-emulator`). Sin política de aislamiento → `BLOCKED` (`EXTERNAL_SERVICE_WITHOUT_ISOLATION_POLICY`).
+
+Durante una reproducción loopback (`--base-url`), `workflow_check.py` rechaza llamadas vivas a servicios `external` o `cloud` salvo bandera explícita `--allow-external`.
+
+### Notas operativas de Frontend y renovación de entornos
+- **Tokens CSS dependientes de ámbito (`var()`):** sustituir un literal de color por un token redefinido por temas/selectores alcanzables no es refactor puro; exige oráculo de estilos computados.
+- **Contratos ocultos en tests (`!important` y `className`):** comprobar tests antes de retirar `!important` o añadir clases utilitarias; si el elemento ya tiene clase/regla propia, el estilo va en su regla.
+- **Huellas de flujo `browser-use`:** mantener separadas `referenceFingerprints` (`referenceSource`) de `observedFingerprints` (`observedSource`) para impedir comparaciones contra sí mismo (`BROWSER_FINGERPRINT_SELF_COMPARISON`).
+- **Renovación limpia de versiones viejas de Teseo:** reemplazar la skill desde `dist/refactor-codebase`, verificar `sha256sum -c MANIFEST.sha256` y `python scripts/version_audit.py --self-check` (alcance `INSTALLED_PACKAGE`), mantener `stateDir` en ruta duradera (nunca `%TEMP%` ni `/mnt/c` en WSL) y rehidratar solo con `teseo_state.py brief --max-bytes`.
 
 ---
 

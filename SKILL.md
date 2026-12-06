@@ -264,6 +264,14 @@ traza y compuerta para greenfield). Detalle y ejemplos en
     (Mantenibilidad: Modularidad, Reusabilidad, Analizabilidad, Modificabilidad,
     Testabilidad; más Adecuación Funcional, Fiabilidad, Compatibilidad y Seguridad),
     sin afirmar certificación ISO acreditada. Ver `references/flujos-iso-y-browser.md`.
+33. **Correlación de pruebas por grafo y ejecución acotada:** toda prueba debe
+    estar mapeada en un grafo (`scripts/test_map.py`, esquema `teseo-test-graph-v1`)
+    con su dominio (`frontend`, `backend`, `service`, `integration`, `e2e`),
+    componente, `serviceId` y archivos cubiertos (`covers[]`). Prohibido
+    construir y ejecutar toda la suite a ciegas en cada paso: seleccionar
+    únicamente el subconjunto correlacionado al cambio (`test_map.py select`) y
+    reportar como `UNVERIFIED`/`PARTIAL` cualquier archivo modificado sin prueba
+    correlacionada.
 
 ## Clasificación obligatoria del cambio (v2.3)
 
