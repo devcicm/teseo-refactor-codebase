@@ -22,6 +22,7 @@ import state_snapshot  # noqa: E402
 PASS_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK'})
 KNOWN_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK', 'BLOCKED', 'FAIL', 'PARTIAL', 'UNVERIFIED'})
 RESERVED_STEP_IDS = frozenset({'__validate__'})
+MAX_ALLOWED_RETRIES = 10
 
 
 class SagaError(ValueError):
@@ -56,6 +57,33 @@ def _persist_saga_result(state_dir: Path | None, span_id: str | None, result: di
     )
 
 
+def _check_retry_and_idempotency(
+    max_retries: int,
+    idempotency_key: str | None,
+    idempotency_store: set[str] | None,
+) -> dict[str, Any] | None:
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise SagaError('INVALID_MAX_RETRIES')
+    if max_retries > MAX_ALLOWED_RETRIES:
+        raise SagaError(f'RETRY_STORM_LIMIT_EXCEEDED:{max_retries}>{MAX_ALLOWED_RETRIES}')
+    if idempotency_key is not None:
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise SagaError('INVALID_IDEMPOTENCY_KEY')
+        if idempotency_store is not None:
+            if not isinstance(idempotency_store, set):
+                raise SagaError('INVALID_IDEMPOTENCY_STORE')
+            if idempotency_key in idempotency_store:
+                return {
+                    'status': 'VERIFIED',
+                    'idempotentReplay': True,
+                    'idempotencyKey': idempotency_key,
+                    'attempts': 0,
+                    'compensated': False,
+                    'history': [],
+                }
+    return None
+
+
 def run_saga(
     steps: list[SagaStep],
     *,
@@ -63,12 +91,15 @@ def run_saga(
     max_retries: int = 0,
     state_dir: Path | None = None,
     span_id: str | None = None,
+    idempotency_key: str | None = None,
+    idempotency_store: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Execute steps with ACID/SAGA reverse compensation on failure and optional retry."""
+    """Execute steps with ACID/SAGA reverse compensation, idempotency guard & bounded retry."""
     if not isinstance(steps, list) or not steps:
         raise SagaError('EMPTY_SAGA_STEPS')
-    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
-        raise SagaError('INVALID_MAX_RETRIES')
+    replay = _check_retry_and_idempotency(max_retries, idempotency_key, idempotency_store)
+    if replay is not None:
+        return replay
     if context is not None and not isinstance(context, dict):
         raise SagaError('INVALID_CONTEXT')
 
@@ -107,12 +138,16 @@ def run_saga(
                 break
 
         if failed_step is None:
+            if idempotency_key is not None and idempotency_store is not None:
+                idempotency_store.add(idempotency_key)
             res = {
                 'status': 'VERIFIED',
                 'attempts': attempt,
                 'compensated': False,
                 'history': history,
             }
+            if idempotency_key is not None:
+                res['idempotencyKey'] = idempotency_key
             _persist_saga_result(state_dir, span_id, res)
             return res
 
@@ -204,6 +239,8 @@ def run_validated_saga(
     on_retry: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
     state_dir: Path | None = None,
     span_id: str | None = None,
+    idempotency_key: str | None = None,
+    idempotency_store: set[str] | None = None,
 ) -> dict[str, Any]:
     """Execute a request -> SAGA steps -> validation -> rollback & iterative retry cycle.
 
@@ -218,8 +255,9 @@ def run_validated_saga(
         raise SagaError('INVALID_VALIDATOR')
     if on_retry is not None and not callable(on_retry):
         raise SagaError('INVALID_ON_RETRY')
-    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
-        raise SagaError('INVALID_MAX_RETRIES')
+    replay = _check_retry_and_idempotency(max_retries, idempotency_key, idempotency_store)
+    if replay is not None:
+        return replay
     if context is not None and not isinstance(context, dict):
         raise SagaError('INVALID_CONTEXT')
 
@@ -266,6 +304,8 @@ def run_validated_saga(
                     raise _InvalidValidatorOutput('INVALID_VALIDATOR_OUTPUT')
                 validation_result = raw_val
                 if raw_val['status'] in PASS_STATUSES:
+                    if idempotency_key is not None and idempotency_store is not None:
+                        idempotency_store.add(idempotency_key)
                     history.append({
                         'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
                         'status': raw_val['status'],
@@ -277,6 +317,8 @@ def run_validated_saga(
                         'validation': validation_result,
                         'history': history,
                     }
+                    if idempotency_key is not None:
+                        res['idempotencyKey'] = idempotency_key
                     _persist_saga_result(state_dir, span_id, res)
                     return res
                 failed_step = '__validate__'

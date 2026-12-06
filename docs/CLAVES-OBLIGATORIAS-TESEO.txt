@@ -158,6 +158,11 @@ E) Correlacion de campos y grafos (scripts/correlation_graph.py):
   aprueba, se compensan en orden inverso (k-1 -> ... -> 1) los pasos previos
   para restaurar el estado anterior antes de reintentar (on_retry). Si una
   compensacion falla -> BLOCKED (COMPENSATION_FAILED).
+- Idempotencia y control de reintentos (antipatron Retry Storm): toda operacion
+  reintentable y compensacion SAGA debe ser idempotente (idempotency_key evita
+  efectos duplicados con idempotentReplay=true). Prohibido el antipatron de
+  reintento infinito/ciego (MAX_ALLOWED_RETRIES=10 -> RETRY_STORM_LIMIT_EXCEEDED,
+  nunca reintentar errores deterministas de contrato ni sin rollback limpio).
 - Filtro de sanidad entrada -> proceso -> salida: validar tipos estrictos
   antes de operar (cero TypeError por dict/list en sets, cero BD de 0 bytes,
   cero archivos binarios/corruptos reportados como VERIFIED) y verificar el

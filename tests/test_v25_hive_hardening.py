@@ -443,6 +443,20 @@ class HiveHardeningRegressions(unittest.TestCase):
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertIn('invalid choice', r_bad.stderr)
 
+        # 6. Idempotency guard & retry-storm anti-pattern limit in saga_runner
+        import saga_runner as sr
+        runs = {'n': 0}
+        store: set[str] = set()
+        step = sr.SagaStep('s1', lambda c: runs.__setitem__('n', runs['n'] + 1), lambda c: None)
+        first = sr.run_saga([step], idempotency_key='req-001', idempotency_store=store)
+        second = sr.run_saga([step], idempotency_key='req-001', idempotency_store=store)
+        self.assertEqual(first['status'], 'VERIFIED')
+        self.assertTrue(second.get('idempotentReplay'))
+        self.assertEqual(runs['n'], 1)
+        with self.assertRaises(sr.SagaError) as storm:
+            sr.run_saga([step], max_retries=sr.MAX_ALLOWED_RETRIES + 1)
+        self.assertIn('RETRY_STORM_LIMIT_EXCEEDED', str(storm.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

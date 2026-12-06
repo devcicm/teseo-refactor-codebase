@@ -88,6 +88,9 @@ El sistema completo se modela como conjuntos jerarquicos (Venn) + un grafo dirig
 - **Patron SAGA con rollback automatico ante fallo parcial (`scripts/saga_runner.py`):**
   - Toda secuencia multipaso declara accion y compensacion por paso (`SagaStep`, `make_sqlite_snapshot_step`).
   - **Rollback automatico obligatorio ante fallo parcial:** si un paso muta estado (p. ej. SQLite) y falla antes de concluir, debe restaurar inmediatamente el snapshot previo antes de propagar el error; en `run_validated_saga`, cualquier fallo de paso o rechazo del `validator` compensa en orden inverso (`k-1 -> ... -> 1`) antes de iterar (`on_retry`). Si falla una compensacion -> `BLOCKED` (`COMPENSATION_FAILED`).
+- **Idempotencia y control de reintentos (antipatron Retry Storm):**
+  - Toda operacion reintentable y toda compensacion SAGA debe ser **idempotente** (`idempotency_key` + `idempotency_store`): repetir una solicitud ya completada devuelve `idempotentReplay: true` sin duplicar efectos secundarios ni cobros/escrituras.
+  - **Antipatron prohibido (reintento infinito / ciego / tormenta de reintentos):** prohibido reintentar sin limite estricto (`MAX_ALLOWED_RETRIES = 10` -> `RETRY_STORM_LIMIT_EXCEEDED`), sin rollback previo limpio, sobre errores deterministas de contrato (`INVALID_VALIDATOR_OUTPUT`, errores `4xx`) o sin backoff/circuit-breaker en I/O.
 - **Filtro de sanidad entrada -> proceso -> salida:** validar tipos estrictos antes de operar (cero `TypeError` por `dict`/`list` en sets, cero BD de 0 bytes en `capture` y `diff`, cero archivos binarios/corruptos reportados como `VERIFIED`) y verificar el encoding UTF del SO (`scripts/environment_probe.py` -> `encoding_and_os`).
 
 ---
