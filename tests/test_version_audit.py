@@ -21,14 +21,13 @@ class VersionContractTest(unittest.TestCase):
     def test_self_consistency(self):
         self.assertEqual([],version_audit.audit_self())
     def test_metadata_is_prerelease_not_stable(self):
-        # 2.5.1-rc.1: candidato sobre la release 2.5.0 (quinto mandato, solo
-        # procedimiento documentado). Se promueve con aceptacion explicita; el
-        # protocolo conserva su identidad propia.
+        # Promovido el 2026-12-06 a release estable 2.5.1 tras rondas de
+        # refutacion adversaria, piloto real y validacion Windows/WSL.
         v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
         self.assertTrue(version_audit.SEMVER.fullmatch(v['release_version']))
-        self.assertEqual(v['release_channel'],'release_candidate')
-        self.assertIn('-rc.',v['release_version'])
-        self.assertEqual(v['distribution_status'],'CANDIDATE_NOT_RELEASED')
+        self.assertEqual(v['release_channel'],'release')
+        self.assertNotIn('-',v['release_version'])
+        self.assertEqual(v['distribution_status'],'RELEASED')
         self.assertNotEqual(v['release_version'],v['protocol_version'])
     def test_canonical_catalog_immutable(self):
         v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))

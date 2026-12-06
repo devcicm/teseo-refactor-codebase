@@ -1,8 +1,8 @@
-# Teseo — Refactor Codebase Skill v2.5.1-rc.1
+# Teseo — Refactor Codebase Skill v2.5.1
 
 Skill de **refactorización incremental con trazabilidad y comprobación de contratos**, fundamentada en el barco de Teseo. Independiente del lenguaje, framework, base de datos o sistema operativo analizado.
 
-## Evolución v2.5 (candidata, no release estable)
+## Evolución v2.5.1 (release estable)
 
 El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5, OBJ 5) se conserva sin renumeraciones. V2.5 agrega guardas ejecutables de alcance e integridad, pero **no implementa automáticamente los 77 criterios como transformaciones**.
 
@@ -23,7 +23,7 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 
 ## Contrato verificable de versión y propósito
 
-- **Release candidato:** `2.5.1-rc.1`, fuente única `VERSION.json`. Añade el quinto mandato (paridad de modos y canales, oráculo degradado, comprobar antes de corregir, alcance de la verificación, ejecución sobre copias y redacción del reporte) en `references/paridad-de-modos-y-redaccion.md`, junto con el endurecimiento del modo greenfield preventivo: creación opt-in `CREATE` en `teseo_runner.py`, gestor oficial `teseo_state.py`, corroboración externa `--evaluator-dir` y cierres/compuertas más estrictos; conserva el protocolo `teseo-v2.5` y el catálogo de 77 criterios. La última versión estable sigue siendo `2.5.0` hasta que se acepte el candidato.
+- **Release estable actual:** `2.5.1`, fuente única `VERSION.json`. Promovido desde `2.5.1-rc.1` tras la autorización explícita del titular, rondas de refutación adversaria/sinergia, piloto en campo sobre ANS con evaluador externo y verificación de `271` pruebas en Windows y WSL; conserva el protocolo `teseo-v2.5` y el catálogo inmutable de 77 criterios.
 - **Release estable anterior:** `2.5.0`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
 - **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.

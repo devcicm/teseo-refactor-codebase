@@ -14,12 +14,12 @@ description: >
   contrato; se clasifican y documentan, pero no se ejecutan como refactor puro.
 ---
 
-# Refactorización de codebase (protocolo de Teseo) — v2.5.1-rc.1
+# Refactorización de codebase (protocolo de Teseo) — v2.5.1
 
 ## Identidad de version, propósito y release
 
-La fuente canónica del release es `VERSION.json` (`2.5.1-rc.1`, candidato
-sin publicar como versión estable; la última versión estable es `2.5.0`); el esquema de protocolo del runner es
+La fuente canónica del release es `VERSION.json` (`2.5.1`, versión estable
+publicada); el esquema de protocolo del runner es
 `teseo-v2.5` y es **independiente** de la versión de la distribución.
 Los 77 criterios se custodian por SHA-256 y cuenta, no por una promesa de
 77 transformadores automáticos. `CAPABILITIES.json` es el inventario

@@ -1,6 +1,6 @@
-# Checklist de Cierre Local — Teseo `2.5.1-rc.1`
+# Checklist de Cierre — Teseo `2.5.1` (RELEASED)
 
-Estado actual: **candidato local en `feat/teseo-v2.5.1`** (sin `git push` y sin promoción de `2.5.1-rc.1` -> `2.5.1` estable hasta autorización explícita del titular).
+Estado actual: **promovido a `2.5.1` estable (`RELEASED`) bajo autorización explícita del titular el 2026-12-06**.
 
 ## Verificaciones completadas en local
 - [x] `references/criterios.md` inmutable (`0` bytes de diff vs `v2.5.0`).
