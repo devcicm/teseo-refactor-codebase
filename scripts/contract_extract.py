@@ -310,18 +310,35 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
     ext_routes = extracted['routes']
     ext_forms = extracted['forms']
 
+    # Pre-index extracted routes and forms for O(D + E + F) reconciliation.
+    ext_exact: set[tuple[str, str]] = set()
+    ext_prefixes: dict[str, list[str]] = {}
+    for r in ext_routes:
+        rp = _normalize_route_path(r['path'])
+        ext_exact.add((r['method'], rp))
+        if rp.endswith('/'):
+            ext_prefixes.setdefault(r['method'], []).append(rp)
+
+    forms_by_key: dict[tuple[str, str], list[dict]] = {}
+    for f in ext_forms:
+        if f['action']:
+            forms_by_key.setdefault((f['method'], _normalize_route_path(f['action'])), []).append(f)
+
     # 1. Every declared route must exist in source code
+    decl_exact: set[tuple[str, str]] = set()
+    decl_by_method: dict[str, list[str]] = {}
     for item_id, method, path, form_schema in declared_routes:
-        if not _route_matches(method, path, ext_routes):
+        norm_decl = _normalize_route_path(path)
+        decl_exact.add((method, norm_decl))
+        decl_by_method.setdefault(method, []).append(norm_decl)
+        matched_code = (method, norm_decl) in ext_exact or any(
+            norm_decl.startswith(pref) for pref in ext_prefixes.get(method, ())
+        )
+        if not matched_code:
             problems.append(f'{item_id}:CONTRACT_ROUTE_MISSING_IN_CODE:{method}:{path}')
         # 2. If a matching HTML form exists for this route, verify form fields against declared formSchema
         if isinstance(form_schema, dict) and form_schema:
-            matching_forms = [
-                f for f in ext_forms
-                if f['action'] and _normalize_route_path(f['action']) == _normalize_route_path(path)
-                and f['method'] == method
-            ]
-            for form in matching_forms:
+            for form in forms_by_key.get((method, norm_decl), ()):
                 for field, expected_type in form_schema.items():
                     if field not in form['fields']:
                         problems.append(f'{item_id}:FORM_FIELD_MISSING_IN_CODE:{field}:{form["file"]}')
@@ -333,14 +350,10 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
                             )
 
     # 3. Code routes not declared in contract
-    declared_pairs = [(m, p) for _, m, p, _ in declared_routes]
     for r in ext_routes:
-        matched = any(
-            dm == r['method'] and (
-                _normalize_route_path(dp) == _normalize_route_path(r['path'])
-                or (r['path'].endswith('/') and _normalize_route_path(dp).startswith(_normalize_route_path(r['path'])))
-            )
-            for dm, dp in declared_pairs
+        rp = _normalize_route_path(r['path'])
+        matched = (r['method'], rp) in decl_exact or (
+            rp.endswith('/') and any(dp.startswith(rp) for dp in decl_by_method.get(r['method'], ()))
         )
         if not matched:
             msg = f'CODE_ROUTE_UNDECLARED_IN_CONTRACT:{r["method"]}:{r["path"]}:{r["file"]}:{r["line"]}'

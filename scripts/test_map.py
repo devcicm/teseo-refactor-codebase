@@ -159,6 +159,19 @@ def select_tests(
     if val['status'] == 'BLOCKED':
         return {'status': 'BLOCKED', 'problems': val['problems'], 'selected': [], 'uncoveredFiles': []}
 
+    # Prune candidate tests first by exact filters before glob matching changed_files.
+    candidates: list[dict] = []
+    for t in tests:
+        if domain and t['domain'] != domain:
+            continue
+        if component and not (t['component'] == component or t['component'].startswith(component + '/')):
+            continue
+        if service_id and t['serviceId'] != service_id:
+            continue
+        if workflow_id and workflow_id not in t['workflowIds']:
+            continue
+        candidates.append(t)
+
     selected: list[dict] = []
     uncovered: list[str] = []
 
@@ -167,33 +180,18 @@ def select_tests(
         seen_sel: set[str] = set()
         for cf in norm_files:
             matched_any = False
-            for t in tests:
+            for t in candidates:
                 if _file_matches_patterns(cf, t['covers']):
                     matched_any = True
-                    if domain and t['domain'] != domain:
-                        continue
-                    if component and not (t['component'] == component or t['component'].startswith(component + '/')):
-                        continue
-                    if service_id and t['serviceId'] != service_id:
-                        continue
-                    if workflow_id and workflow_id not in t['workflowIds']:
-                        continue
                     if t['id'] not in seen_sel:
                         seen_sel.add(t['id'])
                         selected.append(t)
             if not matched_any:
-                uncovered.append(cf)
+                # Check if another domain/service covered it outside the pruned slice
+                if not any(_file_matches_patterns(cf, t['covers']) for t in tests):
+                    uncovered.append(cf)
     else:
-        for t in tests:
-            if domain and t['domain'] != domain:
-                continue
-            if component and not (t['component'] == component or t['component'].startswith(component + '/')):
-                continue
-            if service_id and t['serviceId'] != service_id:
-                continue
-            if workflow_id and workflow_id not in t['workflowIds']:
-                continue
-            selected.append(t)
+        selected = candidates
 
     selected.sort(key=lambda x: x['id'])
     uncovered = sorted(set(uncovered))

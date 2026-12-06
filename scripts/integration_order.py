@@ -14,6 +14,7 @@ and re-pin the remaining worktrees to the new verified commit.
 """
 from __future__ import annotations
 import argparse
+import heapq
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -149,16 +150,16 @@ def propose_order(branches, core, related, declared):
         waiting_for[after].add(before)
         unlocks[before].append(after)
     rank = lambda b: (not core[b], len(related[b]), b)  # noqa: E731
-    ready = sorted((b for b in branches if not waiting_for[b]), key=rank)
+    ready = [(rank(b), b) for b in branches if not waiting_for[b]]
+    heapq.heapify(ready)
     order = []
     while ready:
-        branch = ready.pop(0)
+        _, branch = heapq.heappop(ready)
         order.append(branch)
         for other in unlocks[branch]:
             waiting_for[other].discard(branch)
             if not waiting_for[other]:
-                ready.append(other)
-        ready.sort(key=rank)
+                heapq.heappush(ready, (rank(other), other))
     if len(order) != len(branches):
         raise Blocked('DEPENDENCY_CYCLE: ' + ', '.join(sorted(set(branches) - set(order))))
     return order

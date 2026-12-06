@@ -16,6 +16,7 @@ every output under 'confinement'.
 """
 from __future__ import annotations
 import argparse
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -797,7 +798,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
     }
     open_pieces = all_open_pieces[:max_pieces]
     open_incidents = list(all_open_incidents)
-    recent_events = list(all_recent)
+    recent_events = deque(all_recent)
     truncated = omitted['open_pieces'] > 0 or omitted['recent_events'] > 0
 
     def _assemble(used: int, is_trunc: bool) -> dict:
@@ -823,7 +824,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
             },
             'open_pieces': open_pieces,
             'open_incidents': open_incidents,
-            'recent_events': recent_events,
+            'recent_events': list(recent_events),
             'problems': (
                 (tr_val['problems'] if tr_val else [])
                 + (inv_val['problems'] if inv_val else [])
@@ -857,7 +858,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
             return _assemble(final_sz, truncated)
         truncated = True
         if recent_events:
-            recent_events.pop(0)
+            recent_events.popleft()
             omitted['recent_events'] += 1
         elif open_pieces:
             open_pieces.pop()
