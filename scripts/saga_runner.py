@@ -12,7 +12,15 @@ Guarantees that multi-step workflows never leave partial state behind:
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from pathlib import Path
+import sys
 from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import state_snapshot  # noqa: E402
+
+PASS_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK'})
+KNOWN_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK', 'BLOCKED', 'FAIL', 'PARTIAL', 'UNVERIFIED'})
 
 
 class SagaError(ValueError):
@@ -113,5 +121,181 @@ def run_saga(
                 'failureError': failure_error,
                 'history': history,
             }
+
+    return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}
+
+
+def make_sqlite_snapshot_step(
+    step_id: str,
+    db_path: Path,
+    snapshot_path: Path,
+    meta_path: Path,
+    action: Callable[[dict[str, Any]], Any],
+) -> SagaStep:
+    """Wrap an action on a local SQLite DB with automatic ACID snapshot + SAGA restore."""
+    if not callable(action):
+        raise SagaError(f'STEP_MISSING_CALLABLE:{step_id}')
+    db_p = Path(db_path)
+    snap_p = Path(snapshot_path)
+    meta_p = Path(meta_path)
+
+    def _exec(ctx: dict[str, Any]) -> Any:
+        state_snapshot.capture_snapshot(str(db_p), snap_p, meta_p)
+        return action(ctx)
+
+    def _comp(_ctx: dict[str, Any]) -> Any:
+        return state_snapshot.restore_snapshot(meta_p, str(db_p))
+
+    return SagaStep(step_id=step_id, action=_exec, compensate=_comp)
+
+
+def run_validated_saga(
+    steps: list[SagaStep],
+    validator: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    context: dict[str, Any] | None = None,
+    max_retries: int = 0,
+    on_retry: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Execute a request -> SAGA steps -> validation -> rollback & iterative retry cycle.
+
+    If execution succeeds, `validator(ctx)` is called and its result is sanity-checked.
+    Any step exception OR non-passing validation status triggers strict reverse
+    compensation of all completed steps before optionally calling `on_retry` and
+    starting the next attempt.
+    """
+    if not isinstance(steps, list) or not steps:
+        raise SagaError('EMPTY_SAGA_STEPS')
+    if not callable(validator):
+        raise SagaError('INVALID_VALIDATOR')
+    if on_retry is not None and not callable(on_retry):
+        raise SagaError('INVALID_ON_RETRY')
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise SagaError('INVALID_MAX_RETRIES')
+
+    seen: set[str] = set()
+    for st in steps:
+        if not isinstance(st, SagaStep) or not isinstance(st.step_id, str) or not st.step_id.strip():
+            raise SagaError('INVALID_SAGA_STEP')
+        if st.step_id in seen:
+            raise SagaError(f'DUPLICATE_SAGA_STEP:{st.step_id}')
+        if not callable(st.action) or not callable(st.compensate):
+            raise SagaError(f'STEP_MISSING_CALLABLE:{st.step_id}')
+        seen.add(st.step_id)
+
+    ctx = {} if context is None else context
+    history: list[dict[str, Any]] = []
+
+    for attempt in range(1, max_retries + 2):
+        completed: list[SagaStep] = []
+        failed_step: str | None = None
+        failure_error: str | None = None
+        validation_result: dict[str, Any] | None = None
+
+        for st in steps:
+            try:
+                st.action(ctx)
+                completed.append(st)
+                history.append({'attempt': attempt, 'stepId': st.step_id, 'phase': 'EXECUTE', 'status': 'OK'})
+            except Exception as exc:
+                failed_step = st.step_id
+                failure_error = f'{type(exc).__name__}:{exc}'
+                history.append({
+                    'attempt': attempt, 'stepId': st.step_id, 'phase': 'EXECUTE',
+                    'status': 'FAIL', 'error': failure_error,
+                })
+                break
+
+        if failed_step is None:
+            try:
+                raw_val = validator(ctx)
+                if not isinstance(raw_val, dict) or not isinstance(raw_val.get('status'), str) or raw_val['status'] not in KNOWN_STATUSES:
+                    raise SagaError('INVALID_VALIDATOR_OUTPUT')
+                validation_result = raw_val
+                if raw_val['status'] in PASS_STATUSES:
+                    history.append({
+                        'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
+                        'status': raw_val['status'],
+                    })
+                    return {
+                        'status': 'VERIFIED',
+                        'attempts': attempt,
+                        'compensated': False,
+                        'validation': validation_result,
+                        'history': history,
+                    }
+                failed_step = '__validate__'
+                failure_error = f"VALIDATION_{raw_val['status']}"
+                history.append({
+                    'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
+                    'status': raw_val['status'],
+                })
+            except Exception as exc:
+                failed_step = '__validate__'
+                failure_error = f'{type(exc).__name__}:{exc}'
+                history.append({
+                    'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
+                    'status': 'FAIL', 'error': failure_error,
+                })
+
+        comp_errors: list[str] = []
+        for st in reversed(completed):
+            try:
+                st.compensate(ctx)
+                history.append({'attempt': attempt, 'stepId': st.step_id, 'phase': 'COMPENSATE', 'status': 'OK'})
+            except Exception as exc:
+                err = f'{st.step_id}:{type(exc).__name__}:{exc}'
+                comp_errors.append(err)
+                history.append({
+                    'attempt': attempt, 'stepId': st.step_id, 'phase': 'COMPENSATE',
+                    'status': 'FAIL', 'error': err,
+                })
+
+        if comp_errors:
+            return {
+                'status': 'BLOCKED',
+                'reason': 'COMPENSATION_FAILED',
+                'attempts': attempt,
+                'failedStep': failed_step,
+                'failureError': failure_error,
+                'validation': validation_result,
+                'compensationErrors': comp_errors,
+                'history': history,
+            }
+
+        failure_info = {
+            'attempt': attempt,
+            'failedStep': failed_step,
+            'failureError': failure_error,
+            'validation': validation_result,
+        }
+        if attempt <= max_retries:
+            if on_retry is not None:
+                try:
+                    on_retry(attempt, ctx, failure_info)
+                except Exception as exc:
+                    return {
+                        'status': 'BLOCKED',
+                        'reason': 'ON_RETRY_FAILED',
+                        'attempts': attempt,
+                        'compensated': True,
+                        'failedStep': failed_step,
+                        'failureError': f'{type(exc).__name__}:{exc}',
+                        'validation': validation_result,
+                        'history': history,
+                    }
+            continue
+
+        reason = 'VALIDATION_FAILED_ROLLED_BACK' if failed_step == '__validate__' else 'SAGA_ROLLED_BACK'
+        return {
+            'status': 'BLOCKED',
+            'reason': reason,
+            'attempts': attempt,
+            'compensated': True,
+            'failedStep': failed_step,
+            'failureError': failure_error,
+            'validation': validation_result,
+            'history': history,
+        }
 
     return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}

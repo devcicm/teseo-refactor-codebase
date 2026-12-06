@@ -48,8 +48,13 @@ paso o lote queda BLOCKED o UNVERIFIED (nunca VERIFIED).
     --domain, --component, --service o --changed-files). Si un archivo tocado
     no tiene prueba mapeada, reportar UNCOVERED_CHANGED_FILES (nunca verde).
   * La bateria completa corre al cerrar el lote o cuando el titular lo pida.
-- Acotamiento de contexto y salida: rehidratar con teseo_state.py brief
-  --max-bytes y mantener salidas de consola filtradas y acotadas.
+- Acotamiento de contexto, cortes de referencia y memoria modular por dominio:
+  * Rehidratar con teseo_state.py brief --max-bytes (opcionalmente --domain).
+  * Cuando TRACE-LEDGER.jsonl crece, emitir cortes de referencia atomicos
+    (teseo_state.py checkpoint) que dejan en contexto solo checkpointId,
+    cutIndex, cutHash y affectedFiles mientras el detalle queda en disco.
+  * Organizar referencias por dominio en stateDir/memory/<dominio>/NOTES.jsonl
+    (memory-add / memory-read --max-bytes) para no saturar tokens.
 
 --------------------------------------------------------------------------------
 4. CLAVE: PARIDAD_DE_CONTRATOS (Sigue siendo el mismo barco de Teseo)
@@ -135,10 +140,12 @@ D) Cuatro invariantes matematicas (si falla una -> BLOCKED):
 - ACID y escrituras atomicas: toda persistencia de artefactos, snapshots o
   evidencia se escribe a archivo temporal (.tmp) + fsync + os.replace(), con
   limpieza en fallo para impedir archivos truncados o estados a medias.
-- Patron SAGA (scripts/saga_runner.py): toda secuencia multipaso declara una
-  accion compensatoria por paso. Ante un fallo en el paso k, se compensan en
-  orden inverso (k-1 -> ... -> 1) los pasos previos para restaurar el estado
-  anterior antes de reintentar (nunca reciclar un stepId recuperado). Si una
+- Patron SAGA con validacion e iteracion (scripts/saga_runner.py): toda
+  secuencia multipaso declara accion y compensacion por paso (SagaStep y
+  make_sqlite_snapshot_step). Con run_validated_saga, tras ejecutar se
+  comprueba el resultado de validacion; si falla un paso o la validacion no
+  aprueba, se compensan en orden inverso (k-1 -> ... -> 1) los pasos previos
+  para restaurar el estado anterior antes de reintentar (on_retry). Si una
   compensacion falla -> BLOCKED (COMPENSATION_FAILED).
 - Filtro de sanidad entrada -> proceso -> salida: validar tipos estrictos
   antes de operar (cero TypeError por dict/list en sets, cero BD de 0 bytes,

@@ -486,9 +486,21 @@
     {
       "id": "SAGA_COMPENSATION_ENGINE",
       "status": "TESTED_SCOPE",
-      "claim": "Orquestador determinista saga_runner.py con patron SAGA: exige accion y compensacion por paso, ejecuta compensaciones en orden inverso ante fallos, permite reintento acotado tras compensacion limpia y bloquea con COMPENSATION_FAILED si una compensacion falla",
+      "claim": "Orquestador determinista saga_runner.py con patron SAGA y ciclo de validacion iterativa (run_saga, run_validated_saga, make_sqlite_snapshot_step): exige accion y compensacion por paso, comprueba el resultado con un validador determinista, ejecuta compensaciones en orden inverso ante fallos o rechazo de validacion, permite reintento acotado tras compensacion limpia y bloquea con COMPENSATION_FAILED si una compensacion falla",
       "evidence": [
         "scripts/saga_runner.py",
+        "scripts/state_snapshot.py",
+        "references/claves-obligatorias.md",
+        "tests/test_v25_hive_hardening.py"
+      ]
+    },
+    {
+      "id": "MODULAR_DOMAIN_MEMORY_AND_CHECKPOINTS",
+      "status": "TESTED_SCOPE",
+      "claim": "Cortes de referencia atomicos (teseo_state.py checkpoint) para trazas largas sin mutar TRACE-LEDGER.jsonl y memoria modular por dominio (memory-add / memory-read --max-bytes y brief --domain) estrictamente acotada en bytes",
+      "evidence": [
+        "scripts/teseo_state.py",
+        "references/claves-obligatorias.md",
         "tests/test_v25_hive_hardening.py"
       ]
     },

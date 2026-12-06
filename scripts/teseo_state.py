@@ -58,6 +58,9 @@ STATE_CONFINEMENT = 'POSIX_LOCK_DIRFD' if (os.name == 'posix' and fcntl is not N
 DEFAULT_BRIEF_MAX_BYTES = 8192
 MIN_BRIEF_BYTES = 512
 MAX_BRIEF_BYTES = 65536
+DEFAULT_CHECKPOINT_EVENTS = 100
+MAX_MEMORY_SUMMARY_CHARS = 240
+DOMAIN_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,47}$')
 
 
 class StateError(ValueError):
@@ -715,8 +718,269 @@ def sync_mirror(state_dir: Path, mirror_dir: Path) -> dict:
         }
 
 
+def _validate_domain(domain: str) -> str:
+    if not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain):
+        raise StateError('INVALID_DOMAIN_NAME')
+    return domain
+
+
+def _safe_subdir(base: Path, *parts: str, create: bool = False) -> Path:
+    cur = base
+    for part in parts:
+        nxt = cur / part
+        if is_link_or_junction(nxt):
+            raise StateError(f'MEMORY_SYMLINK:{part}')
+        if create:
+            nxt.mkdir(exist_ok=True)
+            if is_link_or_junction(nxt):
+                raise StateError(f'MEMORY_SYMLINK:{part}')
+        cur = nxt
+    return cur
+
+
+def checkpoint_trace(
+    state_dir: Path,
+    *,
+    max_chain_events: int = DEFAULT_CHECKPOINT_EVENTS,
+    affected_files: list[str] | None = None,
+    domain: str | None = None,
+    summary: str | None = None,
+) -> dict:
+    """Create a compact atomic cut-point reference for long traces without mutating TRACE-LEDGER.jsonl."""
+    if isinstance(max_chain_events, bool) or not isinstance(max_chain_events, int) or max_chain_events < 1:
+        raise StateError('INVALID_MAX_CHAIN_EVENTS')
+    norm_domain = _validate_domain(domain) if domain is not None else None
+    clean_files: list[str] = []
+    if affected_files is not None:
+        if not isinstance(affected_files, list):
+            raise StateError('INVALID_AFFECTED_FILES')
+        seen_f: set[str] = set()
+        for f in affected_files:
+            if not isinstance(f, str) or not f.strip():
+                raise StateError('INVALID_AFFECTED_FILE_ENTRY')
+            nf = f.strip().replace('\\', '/')
+            if nf not in seen_f:
+                seen_f.add(nf)
+                clean_files.append(nf)
+    clean_summary = ''
+    if summary is not None:
+        if not isinstance(summary, str):
+            raise StateError('INVALID_SUMMARY')
+        clean_summary = summary.strip()[:MAX_MEMORY_SUMMARY_CHARS]
+
+    state = _check_dir(state_dir)
+    with _state_lock(state):
+        trace_path, rows, trace_id, head = _load_existing_trace(state)
+        parts = ('memory', norm_domain, 'checkpoints') if norm_domain else ('memory', 'checkpoints')
+        cp_dir = _safe_subdir(state, *parts, create=True)
+        cp_id = f'CP-{len(rows):05d}-{head[:8]}'
+        record = {
+            'version': 'teseo-checkpoint-v1',
+            'checkpointId': cp_id,
+            'createdAt': _utc_now().isoformat(),
+            'traceId': trace_id,
+            'traceFile': trace_path.name,
+            'cutIndex': len(rows),
+            'cutHash': head,
+            'exceededThreshold': len(rows) >= max_chain_events,
+            'maxChainEvents': max_chain_events,
+            'domain': norm_domain,
+            'affectedFiles': clean_files,
+            'summary': clean_summary,
+        }
+        payload = (json.dumps(record, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        cp_file = cp_dir / f'{cp_id}.json'
+        latest_file = cp_dir / 'LATEST.json'
+        _write_bytes_atomic(cp_file, payload)
+        _write_bytes_atomic(latest_file, payload)
+        return {
+            'status': 'CHECKPOINTED',
+            'checkpoint': record,
+            'path': cp_file.relative_to(state).as_posix(),
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def record_domain_memory(
+    state_dir: Path,
+    domain: str,
+    ref_id: str,
+    target_file: str,
+    summary: str,
+    *,
+    tags: list[str] | None = None,
+    cut_hash: str | None = None,
+) -> dict:
+    """Append a compact reference note into stateDir/memory/<domain>/NOTES.jsonl."""
+    norm_domain = _validate_domain(domain)
+    if not isinstance(ref_id, str) or not ref_id.strip():
+        raise StateError('INVALID_REF_ID')
+    if not isinstance(target_file, str) or not target_file.strip():
+        raise StateError('INVALID_TARGET_FILE')
+    if not isinstance(summary, str) or not summary.strip():
+        raise StateError('INVALID_SUMMARY')
+    clean_tags: list[str] = []
+    if tags is not None:
+        if not isinstance(tags, list):
+            raise StateError('INVALID_TAGS')
+        for t in tags:
+            if not isinstance(t, str) or not t.strip():
+                raise StateError('INVALID_TAG_ENTRY')
+            clean_tags.append(t.strip()[:48])
+    if cut_hash is not None and (not isinstance(cut_hash, str) or not cut_hash.strip()):
+        raise StateError('INVALID_CUT_HASH')
+
+    state = _check_dir(state_dir)
+    with _state_lock(state):
+        dom_dir = _safe_subdir(state, 'memory', norm_domain, create=True)
+        notes_path = dom_dir / 'NOTES.jsonl'
+        if is_link_or_junction(notes_path):
+            raise StateError('MEMORY_NOTES_SYMLINK')
+        entry = {
+            'ts': _utc_now().isoformat(),
+            'domain': norm_domain,
+            'refId': ref_id.strip(),
+            'file': target_file.strip().replace('\\', '/'),
+            'summary': summary.strip()[:MAX_MEMORY_SUMMARY_CHARS],
+            'tags': sorted(set(clean_tags)),
+            'cutHash': cut_hash.strip() if cut_hash else None,
+        }
+        entry['sha256'] = row_digest(entry)
+        _append_bytes(notes_path, _encode_jsonl_row(entry))
+        return {
+            'status': 'RECORDED',
+            'entry': entry,
+            'path': notes_path.relative_to(state).as_posix(),
+            'confinement': STATE_CONFINEMENT,
+        }
+
+
+def read_domain_memory(
+    state_dir: Path,
+    domain: str,
+    *,
+    max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
+    max_entries: int = 20,
+) -> dict:
+    """Read strictly byte-bounded modular memory references for a single domain."""
+    norm_domain = _validate_domain(domain)
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not MIN_BRIEF_BYTES <= max_bytes <= MAX_BRIEF_BYTES:
+        raise StateError('INVALID_MAX_BYTES')
+    if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 0:
+        raise StateError('INVALID_MAX_ENTRIES')
+
+    state = _check_dir(state_dir)
+    dom_dir = _safe_subdir(state, 'memory', norm_domain, create=False)
+    notes_path = dom_dir / 'NOTES.jsonl'
+    if is_link_or_junction(notes_path):
+        raise StateError('MEMORY_NOTES_SYMLINK')
+
+    all_entries: list[dict] = []
+    if notes_path.is_file():
+        raw_rows, _ = pt.read_events(notes_path)
+        all_entries = [r for r in raw_rows if isinstance(r, dict)]
+
+    latest_cp = None
+    latest_cp_path = dom_dir / 'checkpoints' / 'LATEST.json'
+    if latest_cp_path.is_file() and not is_link_or_junction(latest_cp_path):
+        try:
+            parsed_cp = json.loads(latest_cp_path.read_text(encoding='utf-8'))
+            if isinstance(parsed_cp, dict):
+                latest_cp = {
+                    'checkpointId': parsed_cp.get('checkpointId'),
+                    'cutIndex': parsed_cp.get('cutIndex'),
+                    'cutHash': parsed_cp.get('cutHash'),
+                    'affectedFiles': parsed_cp.get('affectedFiles', []),
+                }
+        except (ValueError, OSError):
+            latest_cp = None
+
+    selected = deque(all_entries[-max_entries:] if max_entries > 0 else [])
+    omitted = max(0, len(all_entries) - len(selected))
+    truncated = omitted > 0
+
+    def _assemble(used: int, is_trunc: bool) -> dict:
+        return {
+            'status': 'VERIFIED',
+            'domain': norm_domain,
+            'notesFile': notes_path.relative_to(state).as_posix() if notes_path.is_file() else None,
+            'totalEntries': len(all_entries),
+            'latestCheckpoint': latest_cp,
+            'entries': list(selected),
+            'budget': {
+                'max_bytes': max_bytes,
+                'used_bytes': used,
+                'truncated': is_trunc,
+                'omitted': omitted,
+            },
+            'confinement': STATE_CONFINEMENT,
+        }
+
+    def _size(doc: dict) -> int:
+        return len(json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+    def _converged(is_trunc: bool) -> tuple[dict, int]:
+        used = 0
+        for _ in range(4):
+            cand = _assemble(used, is_trunc)
+            sz = _size(cand)
+            if sz == used:
+                return cand, sz
+            used = sz
+        return _assemble(used, is_trunc), used
+
+    while True:
+        cand, sz = _converged(truncated)
+        if sz <= max_bytes:
+            return cand
+        truncated = True
+        if selected:
+            selected.popleft()
+            omitted += 1
+        elif latest_cp is not None:
+            latest_cp = None
+        else:
+            return cand
+
+
+def _collect_memory_refs(state: Path, domain: str | None = None) -> dict | None:
+    mem_root = state / 'memory'
+    if is_link_or_junction(mem_root) or not mem_root.is_dir():
+        return None
+    norm_domain = _validate_domain(domain) if domain is not None else None
+    domains: list[str] = []
+    for child in sorted(mem_root.iterdir()):
+        if child.name == 'checkpoints' or is_link_or_junction(child) or not child.is_dir():
+            continue
+        if DOMAIN_RE.fullmatch(child.name):
+            domains.append(child.name)
+    cp_path = (
+        mem_root / norm_domain / 'checkpoints' / 'LATEST.json'
+        if norm_domain else mem_root / 'checkpoints' / 'LATEST.json'
+    )
+    latest_cp = None
+    if cp_path.is_file() and not is_link_or_junction(cp_path):
+        try:
+            cp_doc = json.loads(cp_path.read_text(encoding='utf-8'))
+            if isinstance(cp_doc, dict):
+                latest_cp = {
+                    'checkpointId': cp_doc.get('checkpointId'),
+                    'cutIndex': cp_doc.get('cutIndex'),
+                    'cutHash': cp_doc.get('cutHash'),
+                    'affectedFiles': cp_doc.get('affectedFiles', [])[:10],
+                }
+        except (ValueError, OSError):
+            latest_cp = None
+    return {
+        'domains': domains,
+        'selectedDomain': norm_domain,
+        'latestCheckpoint': latest_cp,
+    }
+
+
 def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
-                  tail_events: int = 10, max_pieces: int = 20) -> dict:
+                  tail_events: int = 10, max_pieces: int = 20,
+                  domain: str | None = None) -> dict:
     """Build a strictly byte-bounded rehydration summary so agents never overflow context budget.
 
     Reads authoritative artifacts from disk, validates chains/state, and returns only
@@ -812,6 +1076,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
         + rs_val['warnings']
     )[:10]
     next_action = run_state.get('nextAction')
+    memory_refs = _collect_memory_refs(state, domain=domain)
 
     def _assemble(used: int, is_trunc: bool) -> dict:
         doc = {
@@ -847,6 +1112,8 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
             },
             'confinement': STATE_CONFINEMENT,
         }
+        if memory_refs is not None:
+            doc['memory_refs'] = memory_refs
         return doc
 
     def _size(doc: dict) -> int:
@@ -883,6 +1150,8 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
             problems_list.pop()
         elif next_action is not None:
             next_action = None
+        elif memory_refs is not None:
+            memory_refs = None
         else:
             return final_cand
 
@@ -973,6 +1242,29 @@ def main(argv: list[str] | None = None) -> int:
     p_br.add_argument('--max-bytes', type=int, default=DEFAULT_BRIEF_MAX_BYTES)
     p_br.add_argument('--tail-events', type=int, default=10)
     p_br.add_argument('--max-pieces', type=int, default=20)
+    p_br.add_argument('--domain')
+
+    p_cp = sub.add_parser('checkpoint', help='write an atomic cut-point reference for long traces')
+    p_cp.add_argument('--state-dir', required=True, type=Path)
+    p_cp.add_argument('--max-chain-events', type=int, default=DEFAULT_CHECKPOINT_EVENTS)
+    p_cp.add_argument('--domain')
+    p_cp.add_argument('--file', dest='files', action='append')
+    p_cp.add_argument('--summary')
+
+    p_ma = sub.add_parser('memory-add', help='append a compact domain-scoped reference note')
+    p_ma.add_argument('--state-dir', required=True, type=Path)
+    p_ma.add_argument('--domain', required=True)
+    p_ma.add_argument('--ref-id', required=True)
+    p_ma.add_argument('--file', required=True)
+    p_ma.add_argument('--summary', required=True)
+    p_ma.add_argument('--tag', dest='tags', action='append')
+    p_ma.add_argument('--cut-hash')
+
+    p_mr = sub.add_parser('memory-read', help='read byte-bounded modular memory for one domain')
+    p_mr.add_argument('--state-dir', required=True, type=Path)
+    p_mr.add_argument('--domain', required=True)
+    p_mr.add_argument('--max-bytes', type=int, default=DEFAULT_BRIEF_MAX_BYTES)
+    p_mr.add_argument('--max-entries', type=int, default=20)
 
     a = ap.parse_args(argv)
     try:
@@ -1016,7 +1308,17 @@ def main(argv: list[str] | None = None) -> int:
             res = sync_mirror(a.state_dir, a.mirror_dir)
         elif a.cmd == 'brief':
             res = context_brief(a.state_dir, max_bytes=a.max_bytes,
-                                tail_events=a.tail_events, max_pieces=a.max_pieces)
+                                tail_events=a.tail_events, max_pieces=a.max_pieces,
+                                domain=a.domain)
+        elif a.cmd == 'checkpoint':
+            res = checkpoint_trace(a.state_dir, max_chain_events=a.max_chain_events,
+                                   affected_files=a.files, domain=a.domain, summary=a.summary)
+        elif a.cmd == 'memory-add':
+            res = record_domain_memory(a.state_dir, a.domain, a.ref_id, a.file, a.summary,
+                                       tags=a.tags, cut_hash=a.cut_hash)
+        elif a.cmd == 'memory-read':
+            res = read_domain_memory(a.state_dir, a.domain, max_bytes=a.max_bytes,
+                                     max_entries=a.max_entries)
         else:
             raise StateError(f'UNKNOWN_CMD:{a.cmd}')
     except (StateError, pt.ContractError, Blocked, GuardBlocked, ValueError, OSError, KeyError, TypeError) as exc:

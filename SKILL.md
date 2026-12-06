@@ -464,7 +464,14 @@ selecciona los flujos dorados exactos que debe correr la compuerta
 (`references/telemetria-runtime.md`). La memoria del run — contrato, ledger,
 traza, inventario y el snapshot `RUN-STATE.json` — se valida con
 `scripts/process_trace.py` al rehidratar; el onboarding en proyectos nuevos y
-existentes está en `references/adopcion-y-estado.md`.
+existentes está en `references/adopcion-y-estado.md`. Para evitar saturación de
+contexto en proyectos grandes, `scripts/teseo_state.py` soporta cortes de
+referencia (`checkpoint`) y memoria modular por dominio (`memory-add` /
+`memory-read --max-bytes`). Las 8 claves obligatorias de cumplimiento
+(`DISPOSE`, `BIG_O`, `ACOTAMIENTO`, `PARIDAD_DE_CONTRATOS`, `AISLAMIENTO`,
+`EVIDENCIA_Y_PERMISO`, modelo matemático de conjuntos/grafos y
+`ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`) están canonizadas en
+`references/claves-obligatorias.md`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

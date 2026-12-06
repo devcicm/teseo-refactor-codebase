@@ -250,6 +250,109 @@ class HiveHardeningRegressions(unittest.TestCase):
         self.assertEqual(bad_res['status'], 'BLOCKED')
         self.assertEqual(bad_res['reason'], 'COMPENSATION_FAILED')
 
+    def test_modular_domain_memory_checkpoints_and_validated_saga_sqlite_cycle(self):
+        import saga_runner as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            wt = t / 'wt'; wt.mkdir()
+            st = t / 'state'; st.mkdir()
+            ts.init_run(st, 'RUN-MEM', str(wt), 'a' * 40)
+
+            # Domain slug sanity filter rejects traversal
+            with self.assertRaises(ts.StateError):
+                ts.record_domain_memory(st, '../escape', 'ref#01', 'a.py', 'bad')
+
+            # Record modular notes across two domains + checkpoint cut-point
+            for i in range(6):
+                ts.record_domain_memory(
+                    st, 'frontend', f'fe#{i:02d}', f'src/ui/view_{i}.tsx',
+                    f'Resumen compacto de componente UI {i} ' + ('x' * 60),
+                    tags=['ui', 'dom:frontend'],
+                )
+            ts.record_domain_memory(st, 'backend', 'be#01', 'api/pay.py', 'Controlador pagos', tags=['api'])
+
+            cp = ts.checkpoint_trace(
+                st, max_chain_events=1, domain='frontend',
+                affected_files=['src/ui/view_0.tsx', 'src/ui/view_0.tsx'],
+                summary='Corte de referencia tras iteracion UI',
+            )
+            self.assertEqual(cp['status'], 'CHECKPOINTED')
+            self.assertTrue(cp['checkpoint']['exceededThreshold'])
+            self.assertEqual(cp['checkpoint']['affectedFiles'], ['src/ui/view_0.tsx'])
+
+            # Read ONLY frontend domain strictly within byte budget
+            mem = ts.read_domain_memory(st, 'frontend', max_bytes=700, max_entries=20)
+            self.assertEqual(mem['status'], 'VERIFIED')
+            self.assertEqual(mem['domain'], 'frontend')
+            self.assertEqual(mem['totalEntries'], 6)
+            self.assertTrue(mem['budget']['truncated'])
+            self.assertLessEqual(mem['budget']['used_bytes'], 700)
+            self.assertLessEqual(len(json.dumps(mem, ensure_ascii=False, separators=(',', ':')).encode('utf-8')), 700)
+
+            # Brief surfaces compact memory_refs for selected domain
+            br = ts.context_brief(st, max_bytes=4096, domain='frontend')
+            self.assertEqual(br['memory_refs']['selectedDomain'], 'frontend')
+            self.assertIn('frontend', br['memory_refs']['domains'])
+            self.assertIn('backend', br['memory_refs']['domains'])
+            self.assertIsNotNone(br['memory_refs']['latestCheckpoint'])
+
+            # Validated SAGA + SQLite ACID snapshot/restore + iterative retry
+            db = t / 'app.sqlite'
+            conn = sqlite3.connect(str(db))
+            try:
+                conn.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)')
+                conn.execute("INSERT INTO items VALUES (1, 'orig')")
+                conn.commit()
+            finally:
+                conn.close()
+
+            ctx = {'target_val': 'bad'}
+            def mutate_db(c):
+                cn = sqlite3.connect(str(db))
+                try:
+                    cn.execute('UPDATE items SET val = ? WHERE id = 1', (c['target_val'],))
+                    cn.commit()
+                finally:
+                    cn.close()
+
+            def validate_db(_c):
+                cn = sqlite3.connect(str(db))
+                try:
+                    val = cn.execute('SELECT val FROM items WHERE id = 1').fetchone()[0]
+                finally:
+                    cn.close()
+                return {'status': 'VERIFIED', 'val': val} if val == 'good' else {'status': 'BLOCKED', 'val': val}
+
+            retries_seen = []
+            def on_retry(attempt, c, info):
+                # Confirm SQLite was rolled back to 'orig' before retry
+                cn = sqlite3.connect(str(db))
+                try:
+                    val = cn.execute('SELECT val FROM items WHERE id = 1').fetchone()[0]
+                finally:
+                    cn.close()
+                retries_seen.append((attempt, val, info['failedStep']))
+                c['target_val'] = 'good'
+
+            step = sr.make_sqlite_snapshot_step('db_step', db, t / 'snap.sqlite', t / 'snap.json', mutate_db)
+            out = sr.run_validated_saga([step], validate_db, context=ctx, max_retries=1, on_retry=on_retry)
+            self.assertEqual(out['status'], 'VERIFIED')
+            self.assertEqual(out['attempts'], 2)
+            self.assertEqual(retries_seen, [(1, 'orig', '__validate__')])
+            self.assertEqual(out['validation']['val'], 'good')
+
+            # Exhausted validation retry rolls back SQLite cleanly
+            ctx_fail = {'target_val': 'still_bad'}
+            out_fail = sr.run_validated_saga([step], validate_db, context=ctx_fail, max_retries=0)
+            self.assertEqual(out_fail['status'], 'BLOCKED')
+            self.assertEqual(out_fail['reason'], 'VALIDATION_FAILED_ROLLED_BACK')
+            self.assertTrue(out_fail['compensated'])
+            cn = sqlite3.connect(str(db))
+            try:
+                self.assertEqual(cn.execute('SELECT val FROM items WHERE id = 1').fetchone()[0], 'good')
+            finally:
+                cn.close()
+
 
 if __name__ == '__main__':
     unittest.main()
