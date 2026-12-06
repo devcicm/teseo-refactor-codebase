@@ -65,7 +65,9 @@ scripts/
   worktree_guard.py         # detección de colisiones vivas entre worktrees y reclamos cooperativos con flock
   sandbox_check.py          # verificador de envoltorios de sandbox OS (docker/podman/bwrap/firejail/unshare)
   state_snapshot.py         # snapshot/diff/restore atómico de SQLite local con SHA-256 (rechaza BDs remotas)
-  saga_runner.py            # orquestador SAGA con transacciones compensatorias en orden inverso y reintento
+  saga_runner.py            # orquestador SAGA con transacciones compensatorias, idempotencia y anti-retry-storm
+  migration_audit.py        # auditor pasivo de migraciones de BD (expand-contract, DDL destructivo, downgrade)
+  security_slo_audit.py     # escaneo pasivo de secretos, lockfiles/SBOM, CI/CD, feature flags y presupuestos SLO/SLI
   sdlc_audit.py             # auditor automatizado Fases 0A-5 y matriz operativa ISO/IEC 25010
   evidence_graph.py         # esquema / relaciones de evidencia
   version_audit.py          # contrato de versión/propósito de la skill

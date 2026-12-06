@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from path_policy import authorized, components, Denied
+from path_policy import authorized, components, Denied, is_link_or_junction
 
 TRUSTED_GIT = '/usr/bin/git' if Path('/usr/bin/git').is_file() else None
 GIT_TIMEOUT = 20
@@ -243,6 +243,95 @@ def check_contract(contract, mode, target=None):
     return result
 
 
+WINDOWS_TRUSTED_GIT_CANDIDATES = (
+    r'C:\Program Files\Git\cmd\git.exe',
+    r'C:\Program Files\Git\bin\git.exe',
+    r'C:\Program Files (x86)\Git\cmd\git.exe',
+)
+
+
+def _find_windows_custody_git() -> str | None:
+    if os.name != 'nt':
+        return TRUSTED_GIT if (TRUSTED_GIT and os.path.isabs(TRUSTED_GIT) and os.path.exists(TRUSTED_GIT)) else None
+    for cand in WINDOWS_TRUSTED_GIT_CANDIDATES:
+        p = Path(cand)
+        if p.is_file() and not is_link_or_junction(p):
+            return str(p)
+    return None
+
+
+def windows_custody_inspect(repo: Path, *, require_clean: bool = False) -> dict:
+    """Opt-in read-only preflight for Windows CUSTODIA_GIT_AUTORIZADA (ceiling: PARTIAL).
+
+    Uses only fixed system Git paths (never repo-local binaries) with hooks/fsmonitor
+    disabled, and explicitly declares confinement='WINDOWS_CUSTODIA_GIT_AUTORIZADA'
+    and ceiling='PARTIAL' (never claims POSIX OS confinement).
+    """
+    git_bin = _find_windows_custody_git()
+    if not git_bin:
+        raise Blocked('WINDOWS_TRUSTED_GIT_NOT_FOUND')
+    root = Path(repo)
+    if is_link_or_junction(root) or not root.is_dir():
+        raise Blocked('INVALID_REPO_PATH')
+    root_res = root.resolve()
+    prefix = [
+        git_bin, '-C', str(root_res), '--no-optional-locks',
+        '-c', 'core.fsmonitor=false',
+        '-c', f'core.hooksPath={os.devnull}',
+        '-c', 'core.untrackedCache=false',
+        '--no-pager',
+    ]
+
+    def _run_bytes(*args: str) -> bytes:
+        proc = subprocess.run(
+            prefix + list(args),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=git_environment(), timeout=GIT_TIMEOUT, check=False,
+        )
+        if proc.returncode != 0:
+            raise Blocked(f'GIT_FAILED:{args[0]}:{proc.stderr.decode("utf-8", "replace").strip()[:200]}')
+        return proc.stdout
+
+    toplevel = _run_bytes('rev-parse', '--show-toplevel').decode('utf-8', 'replace').strip()
+    head = _run_bytes('rev-parse', 'HEAD').decode('utf-8', 'replace').strip()
+    br_proc = subprocess.run(
+        prefix + ['symbolic-ref', '--short', 'HEAD'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=git_environment(), timeout=GIT_TIMEOUT, check=False,
+    )
+    branch = br_proc.stdout.decode('utf-8', 'replace').strip() if br_proc.returncode == 0 else 'DETACHED'
+    porcelain = _run_bytes('status', '--porcelain=v1', '-z', '-uall')
+    dirty: list[str] = []
+    toks = porcelain.split(b'\x00')
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if not tok:
+            i += 1
+            continue
+        xy = tok[:2].decode('ascii', 'replace')
+        path_b = tok[3:]
+        dirty.append(path_b.decode('utf-8', 'replace'))
+        i += 2 if (xy[0] in 'RC' or xy[1] in 'RC') else 1
+    dirty = sorted(set(dirty))
+    if require_clean and dirty:
+        raise Blocked('REPO_NOT_CLEAN: ' + json.dumps(dirty, ensure_ascii=False))
+    return {
+        'result': 'PARTIAL_WINDOWS_CUSTODY',
+        'confinement': 'WINDOWS_CUSTODIA_GIT_AUTORIZADA',
+        'ceiling': 'PARTIAL',
+        'gitBinary': git_bin,
+        'identity': {'worktree': toplevel, 'branch': branch, 'HEAD': head},
+        'dirtyTrackedAndUntracked': dirty,
+        'clean': not dirty,
+        'limitations': [
+            'No POSIX flock/O_NOFOLLOW write confinement on Windows native',
+            'Requires explicit owner authorization (CUSTODIA_GIT_AUTORIZADA)',
+            'No repo-provided fsmonitor, hooks or filters executed',
+        ],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -250,6 +339,9 @@ def main():
     inp.add_argument('--repo', required=True)
     inp.add_argument('--require-clean', action='store_true',
                      help='fail with BLOCKED:REPO_NOT_CLEAN if any tracked or untracked changes exist')
+    wc = sub.add_parser('windows-custody', help='opt-in Windows CUSTODIA_GIT_AUTORIZADA preflight (ceiling: PARTIAL)')
+    wc.add_argument('--repo', required=True)
+    wc.add_argument('--require-clean', action='store_true')
     for name in ('preflight', 'postflight'):
         p = sub.add_parser(name, help='detect drift with trusted external contract (read-only)')
         p.add_argument('--contract', required=True)
@@ -267,6 +359,8 @@ def main():
                       'note': 'No repo-provided fsmonitor, hooks or filters executed'}
             if gitlinks:
                 result['submodules'] = sorted(gitlinks)
+        elif args.cmd == 'windows-custody':
+            result = windows_custody_inspect(Path(args.repo), require_clean=args.require_clean)
         else:
             c = json.loads(Path(args.contract).read_text(encoding='utf-8'))
             result = check_contract(c, args.cmd, args.target)

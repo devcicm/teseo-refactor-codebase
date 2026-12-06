@@ -515,6 +515,24 @@
       ]
     },
     {
+      "id": "DB_MIGRATION_EXPAND_CONTRACT_AUDIT",
+      "status": "TESTED_SCOPE",
+      "claim": "Auditor pasivo migration_audit.py sobre SQL/Alembic/Prisma/Flyway: bloquea DDL destructivo (DROP TABLE/COLUMN, TRUNCATE, ALTER TYPE) y ADD COLUMN NOT NULL sin DEFAULT cuando falta marcador expand-contract, detecta falta de downgrade() en Alembic y advierte DDL no idempotente",
+      "evidence": [
+        "scripts/migration_audit.py",
+        "tests/test_v25_governance_ext.py"
+      ]
+    },
+    {
+      "id": "PASSIVE_SECURITY_SBOM_CI_SLO_AUDIT",
+      "status": "TESTED_SCOPE",
+      "claim": "Auditor pasivo security_slo_audit.py (sin red ni ejecucion de binarios del repo): detecta secretos hardcodeados sin exponer su valor, verifica lockfiles/SBOM por manifiesto, audita workflows CI/CD y feature flags, y valida presupuestos SLO/SLI de no-regresion Q(P)",
+      "evidence": [
+        "scripts/security_slo_audit.py",
+        "tests/test_v25_governance_ext.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",
