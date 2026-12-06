@@ -679,32 +679,44 @@ def sync_mirror(state_dir: Path, mirror_dir: Path) -> dict:
                 raise StateError(f'SOURCE_FILE_SYMLINK:{p.name}')
             if p.is_file():
                 candidates.append(p)
+        mem_root = source / 'memory'
+        if mem_root.exists():
+            if is_link_or_junction(mem_root):
+                raise StateError('MEMORY_SYMLINK:memory')
+            if mem_root.is_dir():
+                for p in sorted(mem_root.rglob('*')):
+                    if is_link_or_junction(p):
+                        raise StateError(f'SOURCE_FILE_SYMLINK:{p.relative_to(source).as_posix()}')
+                    if p.is_file() and (p.name == 'NOTES.jsonl' or p.suffix == '.json'):
+                        candidates.append(p)
         mirror.mkdir(parents=True, exist_ok=True)
         mirror_resolved = mirror.resolve()
         if is_link_or_junction(mirror_resolved):
             raise StateError('MIRROR_SYMLINK')
         copied = []
-        active_names = {p.name for p in candidates}
+        active_rels = {p.relative_to(source).as_posix() for p in candidates}
         for src in candidates:
+            rel_posix = src.relative_to(source).as_posix()
             data = src.read_bytes()
             expected = hashlib.sha256(data).hexdigest()
-            dst = mirror_resolved / src.name
+            dst = mirror_resolved / Path(rel_posix)
+            dst.parent.mkdir(parents=True, exist_ok=True)
             if is_link_or_junction(dst):
-                raise StateError(f'MIRROR_TARGET_SYMLINK:{src.name}')
+                raise StateError(f'MIRROR_TARGET_SYMLINK:{rel_posix}')
             _write_bytes_atomic(dst, data, mode=0o600)
             actual = hashlib.sha256(dst.read_bytes()).hexdigest()
             if actual != expected:
-                raise StateError(f'MIRROR_HASH_MISMATCH:{src.name}')
-            copied.append({'name': src.name, 'sha256': actual, 'bytes': len(data)})
+                raise StateError(f'MIRROR_HASH_MISMATCH:{rel_posix}')
+            copied.append({'name': rel_posix, 'sha256': actual, 'bytes': len(data)})
         removed = []
         for stale_name in MIRROR_FIXED:
-            if stale_name not in active_names:
+            if stale_name not in active_rels:
                 stale = mirror_resolved / stale_name
                 if stale.is_file() and not is_link_or_junction(stale):
                     stale.unlink()
                     removed.append(stale_name)
         for stale in sorted(mirror_resolved.glob('gate-*.log')):
-            if stale.name not in active_names and stale.is_file() and not is_link_or_junction(stale):
+            if stale.name not in active_rels and stale.is_file() and not is_link_or_junction(stale):
                 stale.unlink()
                 removed.append(stale.name)
         return {

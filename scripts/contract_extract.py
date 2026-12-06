@@ -383,6 +383,22 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
             else:
                 warnings.append(msg)
 
+    # 4. Extracted clientCalls (fetch/axios) must match declared contract routes
+    ext_calls = extracted.get('clientCalls', [])
+    for c in ext_calls:
+        if not isinstance(c, dict) or not isinstance(c.get('method'), str) or not isinstance(c.get('path'), str):
+            continue
+        cp = _normalize_route_path(c['path'])
+        matched_call = (c['method'], cp) in decl_exact or any(
+            cp.startswith(dp) for dp in decl_by_method.get(c['method'], ()) if len(dp) > 1 and dp.endswith('/')
+        )
+        if not matched_call:
+            msg = f'CLIENT_CALL_UNDECLARED_IN_CONTRACT:{c["method"]}:{c["path"]}:{c.get("file", "?")}:{c.get("line", 0)}'
+            if strict_undeclared:
+                problems.append(msg)
+            else:
+                warnings.append(msg)
+
     problems = sorted(set(problems))
     warnings = sorted(set(warnings))
     status = 'BLOCKED' if problems else 'PARTIAL' if warnings else 'VERIFIED'
@@ -392,6 +408,7 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
         'declaredRoutes': len(declared_routes),
         'extractedRoutes': len(ext_routes),
         'extractedForms': len(ext_forms),
+        'extractedClientCalls': len(ext_calls),
         'problems': problems,
         'warnings': warnings,
     }

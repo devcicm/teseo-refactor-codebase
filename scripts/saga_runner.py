@@ -39,11 +39,30 @@ class SagaStep:
     compensate: Callable[[dict[str, Any]], Any]
 
 
+def _persist_saga_result(state_dir: Path | None, span_id: str | None, result: dict[str, Any]) -> None:
+    if state_dir is None:
+        return
+    import teseo_state  # noqa: E402
+    ref_id = span_id if isinstance(span_id, str) and span_id.strip() else 'saga-run'
+    summary = (
+        f"status={result.get('status')} attempts={result.get('attempts')} "
+        f"compensated={result.get('compensated')} reason={result.get('reason', 'OK')}"
+    )
+    tags = ['saga', str(result.get('status', 'UNKNOWN')).lower()]
+    if result.get('reason'):
+        tags.append(str(result['reason']).lower())
+    teseo_state.record_domain_memory(
+        Path(state_dir), 'saga', ref_id, 'scripts/saga_runner.py', summary, tags=tags,
+    )
+
+
 def run_saga(
     steps: list[SagaStep],
     *,
     context: dict[str, Any] | None = None,
     max_retries: int = 0,
+    state_dir: Path | None = None,
+    span_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute steps with ACID/SAGA reverse compensation on failure and optional retry."""
     if not isinstance(steps, list) or not steps:
@@ -88,12 +107,14 @@ def run_saga(
                 break
 
         if failed_step is None:
-            return {
+            res = {
                 'status': 'VERIFIED',
                 'attempts': attempt,
                 'compensated': False,
                 'history': history,
             }
+            _persist_saga_result(state_dir, span_id, res)
+            return res
 
         # Reverse compensation: undo completed steps from last to first
         comp_errors: list[str] = []
@@ -110,7 +131,7 @@ def run_saga(
                 })
 
         if comp_errors:
-            return {
+            res = {
                 'status': 'BLOCKED',
                 'reason': 'COMPENSATION_FAILED',
                 'attempts': attempt,
@@ -119,9 +140,11 @@ def run_saga(
                 'compensationErrors': comp_errors,
                 'history': history,
             }
+            _persist_saga_result(state_dir, span_id, res)
+            return res
 
         if attempt > max_retries:
-            return {
+            res = {
                 'status': 'BLOCKED',
                 'reason': 'SAGA_ROLLED_BACK',
                 'attempts': attempt,
@@ -130,6 +153,8 @@ def run_saga(
                 'failureError': failure_error,
                 'history': history,
             }
+            _persist_saga_result(state_dir, span_id, res)
+            return res
 
     return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}
 
@@ -177,6 +202,8 @@ def run_validated_saga(
     context: dict[str, Any] | None = None,
     max_retries: int = 0,
     on_retry: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
+    state_dir: Path | None = None,
+    span_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute a request -> SAGA steps -> validation -> rollback & iterative retry cycle.
 
@@ -243,13 +270,15 @@ def run_validated_saga(
                         'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
                         'status': raw_val['status'],
                     })
-                    return {
+                    res = {
                         'status': 'VERIFIED',
                         'attempts': attempt,
                         'compensated': False,
                         'validation': validation_result,
                         'history': history,
                     }
+                    _persist_saga_result(state_dir, span_id, res)
+                    return res
                 failed_step = '__validate__'
                 failure_error = f"VALIDATION_{raw_val['status']}"
                 history.append({
@@ -333,7 +362,7 @@ def run_validated_saga(
             continue
 
         reason = 'VALIDATION_FAILED_ROLLED_BACK' if failed_step == '__validate__' else 'SAGA_ROLLED_BACK'
-        return {
+        res = {
             'status': 'BLOCKED',
             'reason': reason,
             'attempts': attempt,
@@ -343,5 +372,7 @@ def run_validated_saga(
             'validation': validation_result,
             'history': history,
         }
+        _persist_saga_result(state_dir, span_id, res)
+        return res
 
     return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}

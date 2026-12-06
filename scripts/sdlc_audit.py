@@ -169,7 +169,8 @@ def audit_sdlc(
             trace_path=trace_p,
         )
         inv_rows, inv_torn = process_trace.read_events(inv_p)
-        inv_res = process_trace.validate_inventory(inv_rows, root=project_root, trace_rows=rows)
+        ledger_p = (state_dir / 'ledger.jsonl') if (state_dir / 'ledger.jsonl').is_file() else None
+        inv_res = process_trace.validate_inventory(inv_rows, ledger=ledger_p, root=project_root, trace_rows=rows)
         try:
             snap_obj = process_trace.load_run_state(snap_p)
             snap_res = process_trace.validate_run_state(snap_obj, inv_rows, rows)

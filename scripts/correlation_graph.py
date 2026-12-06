@@ -468,6 +468,77 @@ def trace_field(doc: dict[str, Any], node_id: str, field_name: str) -> dict[str,
     }
 
 
+def build_from_impact_and_tests(
+    impact_edges: list[list[str]] | list[tuple[str, str]],
+    *,
+    test_graph: dict[str, Any] | None = None,
+    root_domain: str = 'dom:codebase',
+) -> dict[str, Any]:
+    """Bridge impact_graph.py edges + optional test_map.py graph into teseo-correlation-graph-v1."""
+    if not _is_nonempty_str(root_domain):
+        raise CorrelationError('INVALID_ROOT_DOMAIN')
+    nodes_map: dict[str, dict[str, Any]] = {
+        root_domain: {'id': root_domain, 'kind': 'domain'},
+    }
+    edges: list[dict[str, str]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def _add_node(nid: str, kind: str, ref: str | None = None) -> None:
+        if nid not in nodes_map:
+            node = {'id': nid, 'kind': kind}
+            if ref:
+                node['ref'] = ref
+            nodes_map[nid] = node
+            if nid != root_domain:
+                ekey = (root_domain, nid, 'OWNS')
+                if ekey not in seen_edges:
+                    seen_edges.add(ekey)
+                    edges.append({'from': root_domain, 'to': nid, 'relation': 'OWNS'})
+
+    def _add_edge(u: str, v: str, rel: str) -> None:
+        ekey = (u, v, rel)
+        if ekey not in seen_edges:
+            seen_edges.add(ekey)
+            edges.append({'from': u, 'to': v, 'relation': rel})
+
+    if not isinstance(impact_edges, list):
+        raise CorrelationError('INVALID_IMPACT_EDGES')
+    for pair in impact_edges:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise CorrelationError('INVALID_IMPACT_EDGE_PAIR')
+        u, v = pair[0], pair[1]
+        if not _is_nonempty_str(u) or not _is_nonempty_str(v):
+            raise CorrelationError('INVALID_IMPACT_EDGE_ENDPOINT')
+        u_id = f'file:{u}'
+        v_id = f'file:{v}'
+        _add_node(u_id, 'file', ref=u)
+        _add_node(v_id, 'file', ref=v)
+        _add_edge(u_id, v_id, 'IMPORTS')
+
+    if test_graph is not None:
+        if not isinstance(test_graph, dict) or not isinstance(test_graph.get('tests'), list):
+            raise CorrelationError('INVALID_TEST_GRAPH')
+        for t in test_graph['tests']:
+            if not isinstance(t, dict) or not _is_nonempty_str(t.get('id')):
+                continue
+            tid = f"test:{t['id']}"
+            _add_node(tid, 'test', ref=t.get('target') if _is_nonempty_str(t.get('target')) else None)
+            covers = t.get('covers', [])
+            if isinstance(covers, list):
+                for cov in covers:
+                    if _is_nonempty_str(cov) and '*' not in cov:
+                        fid = f'file:{cov}'
+                        _add_node(fid, 'file', ref=cov)
+                        _add_edge(tid, fid, 'TESTS')
+
+    return {
+        'version': CORRELATION_VERSION,
+        'nodes': list(nodes_map.values()),
+        'edges': edges,
+        'fieldMappings': [],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -484,7 +555,29 @@ def main(argv: list[str] | None = None) -> int:
     p_tr.add_argument('--node', required=True)
     p_tr.add_argument('--field', required=True)
 
+    p_fi = sub.add_parser('from-impact', help='build and validate a correlation graph from impact edges and optional test_map')
+    p_fi.add_argument('--edges-json', required=True, type=Path, help='JSON with "edges": [[importer, imported], ...]')
+    p_fi.add_argument('--test-map', type=Path, help='optional teseo-test-graph-v1 JSON to link TESTS edges')
+    p_fi.add_argument('--root-domain', default='dom:codebase')
+
     a = ap.parse_args(argv)
+    if a.cmd == 'from-impact':
+        try:
+            edge_doc = _strict_json_loads(a.edges_json.read_text(encoding='utf-8-sig'))
+            tg_doc = _strict_json_loads(a.test_map.read_text(encoding='utf-8-sig')) if a.test_map else None
+            built = build_from_impact_and_tests(
+                edge_doc.get('edges', []) if isinstance(edge_doc, dict) else [],
+                test_graph=tg_doc,
+                root_domain=a.root_domain,
+            )
+            val = validate_correlation_graph(built)
+            out = {'status': val['status'], 'validation': val, 'graph': built}
+        except (OSError, ValueError, CorrelationError) as exc:
+            print(json.dumps({'status': 'BLOCKED', 'reason': f'FROM_IMPACT_ERROR:{exc}'}, ensure_ascii=False))
+            return 2
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0 if out['status'] == 'VERIFIED' else 2
+
     try:
         doc = _strict_json_loads(a.graph.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError, CorrelationError) as exc:

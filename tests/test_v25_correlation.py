@@ -238,6 +238,61 @@ class CorrelationGraphTests(unittest.TestCase):
         self.assertEqual(cg.trace_field(doc, 'ghost:node', 'x')['status'], 'BLOCKED')
         self.assertEqual(cg.trace_field(doc, 'ep:pay', 'no_such_field')['status'], 'BLOCKED')
 
+    def test_synergy_bridges_impact_testmap_clientcalls_saga_and_mirror(self):
+        import contract_extract as ce
+        import saga_runner as sr
+        import teseo_state as ts
+
+        # 1. Bridge impact_graph edges + test_map -> correlation_graph -> directed impact
+        tg = {
+            'version': 'teseo-test-graph-v1',
+            'tests': [
+                {'id': 't_pay', 'domain': 'backend', 'component': 'pay', 'serviceId': 's1', 'target': 'tests/test_pay.py', 'covers': ['src/pay.py']},
+            ],
+        }
+        built = cg.build_from_impact_and_tests([['src/app.py', 'src/pay.py']], test_graph=tg)
+        self.assertEqual(cg.validate_correlation_graph(built)['status'], 'VERIFIED')
+        imp = cg.query_impact(built, 'file:src/pay.py')
+        self.assertEqual(imp['status'], 'VERIFIED')
+        self.assertIn('file:src/app.py', imp['impactedNodes'])
+        self.assertIn('test:t_pay', imp['correlatedTests'])
+
+        # 2. contract_extract reconciles undeclared clientCalls
+        ext = {
+            'filesScanned': 1,
+            'routes': [{'method': 'GET', 'path': '/ok', 'file': 'a.py', 'line': 1}],
+            'forms': [],
+            'clientCalls': [{'method': 'POST', 'path': '/undeclared', 'file': 'ui.js', 'line': 5}],
+            'parseErrors': [],
+        }
+        contract = {
+            'version': 'teseo-service-contract-v1',
+            'producers': [{'id': 'p1', 'method': 'GET', 'path': '/ok'}],
+            'consumers': [],
+        }
+        rec = ce.reconcile_with_contract(ext, contract, strict_undeclared=True)
+        self.assertEqual(rec['status'], 'BLOCKED')
+        self.assertTrue(any('CLIENT_CALL_UNDECLARED_IN_CONTRACT' in p for p in rec['problems']))
+
+        # 3. SAGA persists result to stateDir/memory/saga/NOTES.jsonl and sync_mirror mirrors memory/
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            wt = t / 'wt'; wt.mkdir()
+            st = t / 'state'; st.mkdir()
+            mir = t / 'mirror'
+            ts.init_run(st, 'RUN-SYN', str(wt), 'a' * 40)
+            s_res = sr.run_saga(
+                [sr.SagaStep('s1', lambda c: None, lambda c: None)],
+                state_dir=st, span_id='saga-syn-1',
+            )
+            self.assertEqual(s_res['status'], 'VERIFIED')
+            mem = ts.read_domain_memory(st, 'saga')
+            self.assertEqual(mem['status'], 'VERIFIED')
+            self.assertEqual(mem['totalEntries'], 1)
+            sync_out = ts.sync_mirror(st, mir)
+            self.assertEqual(sync_out['status'], 'SYNCED')
+            self.assertTrue((mir / 'memory' / 'saga' / 'NOTES.jsonl').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

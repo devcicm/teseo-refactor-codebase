@@ -48,6 +48,7 @@ CAPABILITIES.json           # capacidades declaradas y respaldos
 references/                 # 77 criterios, fundamentos, gobernanza y v2.5
   cataloga-problemas.json   # catálogo de tipos de incidente, sembrado con incidentes reales
   cataloga-problemas.md     # DMAIC, 5S y Kaizen sobre el proceso de refactor
+  claves-obligatorias.md    # 10 claves obligatorias de cumplimiento (DISPOSE, BIG_O, ACOTAMIENTO, SAGA, estado, sinergia)
 scripts/
   path_policy.py            # rutas seguras / matcher sin sobrealcance
   discover.py               # candidatos del código; nunca pruebas concluyentes
@@ -59,6 +60,7 @@ scripts/
   contract_extract.py       # extractor estático de rutas/formularios desde código y reconciliador con contratos
   workflow_check.py         # registro multi-flujo de negocio, servicios int/ext, browser-use consola y compuerta de recursos
   test_map.py               # grafo de correlación de pruebas por dominio/servicio/componente para ejecución acotada
+  correlation_graph.py      # correlación de campos y grafos O(V+E+F), aciclicidad, impacto dirigido y puente impact_graph+test_map
   browser_capture.py        # captura opt-in con driver real de navegador (Playwright/browser-use) y firma SHA-256
   worktree_guard.py         # detección de colisiones vivas entre worktrees y reclamos cooperativos con flock
   sandbox_check.py          # verificador de envoltorios de sandbox OS (docker/podman/bwrap/firejail/unshare)
