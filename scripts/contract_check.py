@@ -188,9 +188,9 @@ def validate_contract_alignment(contract: dict) -> dict:
             else:
                 consumed_routes.add(asset_key)
         pers = prod.get('persistence')
-        if pers and pers.get('verifyEndpoint'):
+        if isinstance(pers, dict) and pers.get('verifyEndpoint'):
             ve = pers['verifyEndpoint']
-            if ve not in by_id:
+            if not isinstance(ve, str) or ve not in by_id:
                 problems.append(f'{pid}:MISSING_PERSISTENCE_VERIFY_ENDPOINT:{ve}')
 
     seen_consumers: set[str] = set()
@@ -223,7 +223,7 @@ def validate_contract_alignment(contract: dict) -> dict:
             problems.append(f'{cid}:STATUS_MISMATCH:consumer={exp_status},producer={prod["status"]}')
         exp_ct = cons.get('expectedContentType')
         if exp_ct is not None:
-            if not isinstance(exp_ct, str) or exp_ct.lower() not in str(prod['contentType']).lower():
+            if not isinstance(exp_ct, str) or not exp_ct.strip() or exp_ct.lower() not in str(prod['contentType']).lower():
                 problems.append(f'{cid}:CONTENT_TYPE_MISMATCH:{exp_ct}')
         sent_fields = _validate_schema_map(cons.get('sentFields'), f'{cid}:sent', problems)
         if prod['requestSchema']:

@@ -405,6 +405,8 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 if exp_status is not None and (isinstance(exp_status, bool) or not isinstance(exp_status, int) or not 100 <= exp_status <= 599):
                     problems.append(f'{wid}.{step_id}:BAD_EXPECTED_STATUS')
                 exp_ct = step.get('expectedContentType')
+                if exp_ct is not None and not _non_empty_str(exp_ct):
+                    problems.append(f'{wid}.{step_id}:BAD_EXPECTED_CONTENT_TYPE')
                 html_markers = step.get('htmlMarkers', [])
                 if not isinstance(html_markers, list) or any(not _non_empty_str(m) for m in html_markers):
                     problems.append(f'{wid}.{step_id}:BAD_HTML_MARKERS')
@@ -739,11 +741,13 @@ def verify_workflow_observations(registry: dict, observations: dict, *,
     browser_report = validate_browser_evidence(workflows, browser_evidence)
     problems.extend(browser_report['problems'])
 
-    if checked_steps == 0:
+    if problems:
+        status = 'BLOCKED'
+        if checked_steps == 0:
+            warnings.append('ZERO_WORKFLOW_STEPS_CHECKED')
+    elif checked_steps == 0:
         status = 'UNVERIFIED'
         warnings.append('ZERO_WORKFLOW_STEPS_CHECKED')
-    elif problems:
-        status = 'BLOCKED'
     elif missing_wfs or warnings:
         status = 'PARTIAL'
         if missing_wfs:

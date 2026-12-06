@@ -870,104 +870,131 @@ def read_domain_memory(
         raise StateError('INVALID_MAX_ENTRIES')
 
     state = _check_dir(state_dir)
-    dom_dir = _safe_subdir(state, 'memory', norm_domain, create=False)
-    notes_path = dom_dir / 'NOTES.jsonl'
-    if is_link_or_junction(notes_path):
-        raise StateError('MEMORY_NOTES_SYMLINK')
+    with _state_lock(state):
+        dom_dir = _safe_subdir(state, 'memory', norm_domain, create=False)
+        notes_path = dom_dir / 'NOTES.jsonl'
+        if is_link_or_junction(notes_path):
+            raise StateError('MEMORY_NOTES_SYMLINK')
 
-    all_entries: list[dict] = []
-    if notes_path.is_file():
-        raw_rows, _ = pt.read_events(notes_path)
-        all_entries = [r for r in raw_rows if isinstance(r, dict)]
+        all_entries: list[dict] = []
+        problems: list[str] = []
+        if notes_path.is_file():
+            raw_rows, row_warnings = pt.read_events(notes_path)
+            if row_warnings:
+                problems.extend(f'NOTES_WARNING:{w}' for w in row_warnings)
+            for idx, r in enumerate(raw_rows):
+                if not isinstance(r, dict):
+                    problems.append(f'NOTES_ROW_NOT_OBJECT:{idx}')
+                    continue
+                claimed_sha = r.get('sha256')
+                body = {k: v for k, v in r.items() if k != 'sha256'}
+                if not isinstance(claimed_sha, str) or claimed_sha != row_digest(body):
+                    problems.append(f'NOTES_SHA256_MISMATCH:{idx}')
+                    continue
+                all_entries.append(r)
 
-    latest_cp = None
-    latest_cp_path = dom_dir / 'checkpoints' / 'LATEST.json'
-    if latest_cp_path.is_file() and not is_link_or_junction(latest_cp_path):
-        try:
-            parsed_cp = json.loads(latest_cp_path.read_text(encoding='utf-8'))
-            if isinstance(parsed_cp, dict):
-                latest_cp = {
-                    'checkpointId': parsed_cp.get('checkpointId'),
-                    'cutIndex': parsed_cp.get('cutIndex'),
-                    'cutHash': parsed_cp.get('cutHash'),
-                    'affectedFiles': parsed_cp.get('affectedFiles', []),
-                }
-        except (ValueError, OSError):
-            latest_cp = None
+        latest_cp = None
+        cp_dir = _safe_subdir(dom_dir, 'checkpoints', create=False)
+        latest_cp_path = cp_dir / 'LATEST.json'
+        if is_link_or_junction(latest_cp_path):
+            raise StateError('MEMORY_CHECKPOINT_SYMLINK')
+        if latest_cp_path.is_file():
+            try:
+                parsed_cp = json.loads(latest_cp_path.read_text(encoding='utf-8'))
+                if isinstance(parsed_cp, dict):
+                    af = parsed_cp.get('affectedFiles')
+                    latest_cp = {
+                        'checkpointId': parsed_cp.get('checkpointId'),
+                        'cutIndex': parsed_cp.get('cutIndex'),
+                        'cutHash': parsed_cp.get('cutHash'),
+                        'affectedFiles': af[:20] if isinstance(af, list) else [],
+                    }
+            except (ValueError, OSError):
+                problems.append('LATEST_CHECKPOINT_CORRUPT')
 
-    selected = deque(all_entries[-max_entries:] if max_entries > 0 else [])
-    omitted = max(0, len(all_entries) - len(selected))
-    truncated = omitted > 0
+        selected = deque(all_entries[-max_entries:] if max_entries > 0 else [])
+        omitted = max(0, len(all_entries) - len(selected))
+        truncated = omitted > 0
+        mem_status = 'BLOCKED' if problems else 'VERIFIED'
 
-    def _assemble(used: int, is_trunc: bool) -> dict:
-        return {
-            'status': 'VERIFIED',
-            'domain': norm_domain,
-            'notesFile': notes_path.relative_to(state).as_posix() if notes_path.is_file() else None,
-            'totalEntries': len(all_entries),
-            'latestCheckpoint': latest_cp,
-            'entries': list(selected),
-            'budget': {
-                'max_bytes': max_bytes,
-                'used_bytes': used,
-                'truncated': is_trunc,
-                'omitted': omitted,
-            },
-            'confinement': STATE_CONFINEMENT,
-        }
+        def _assemble(used: int, is_trunc: bool) -> dict:
+            doc = {
+                'status': mem_status,
+                'domain': norm_domain,
+                'notesFile': notes_path.relative_to(state).as_posix() if notes_path.is_file() else None,
+                'totalEntries': len(all_entries),
+                'latestCheckpoint': latest_cp,
+                'entries': list(selected),
+                'budget': {
+                    'max_bytes': max_bytes,
+                    'used_bytes': used,
+                    'truncated': is_trunc,
+                    'omitted': omitted,
+                },
+                'confinement': STATE_CONFINEMENT,
+            }
+            if problems:
+                doc['problems'] = problems[:10]
+            return doc
 
-    def _size(doc: dict) -> int:
-        return len(json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        def _size(doc: dict) -> int:
+            return len(json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
 
-    def _converged(is_trunc: bool) -> tuple[dict, int]:
-        used = 0
-        for _ in range(4):
-            cand = _assemble(used, is_trunc)
-            sz = _size(cand)
-            if sz == used:
-                return cand, sz
-            used = sz
-        return _assemble(used, is_trunc), used
+        def _converged(is_trunc: bool) -> tuple[dict, int]:
+            used = 0
+            for _ in range(4):
+                cand = _assemble(used, is_trunc)
+                sz = _size(cand)
+                if sz == used:
+                    return cand, sz
+                used = sz
+            return _assemble(used, is_trunc), used
 
-    while True:
-        cand, sz = _converged(truncated)
-        if sz <= max_bytes:
-            return cand
-        truncated = True
-        if selected:
-            selected.popleft()
-            omitted += 1
-        elif latest_cp is not None:
-            latest_cp = None
-        else:
-            return cand
+        while True:
+            cand, sz = _converged(truncated)
+            if sz <= max_bytes:
+                return cand
+            truncated = True
+            if selected:
+                selected.popleft()
+                omitted += 1
+            elif latest_cp is not None:
+                latest_cp = None
+            else:
+                return cand
 
 
 def _collect_memory_refs(state: Path, domain: str | None = None) -> dict | None:
-    mem_root = state / 'memory'
-    if is_link_or_junction(mem_root) or not mem_root.is_dir():
-        return None
     norm_domain = _validate_domain(domain) if domain is not None else None
+    mem_root = state / 'memory'
+    if is_link_or_junction(mem_root):
+        raise StateError('MEMORY_SYMLINK:memory')
+    if not mem_root.is_dir():
+        return None
     domains: list[str] = []
     for child in sorted(mem_root.iterdir()):
         if child.name == 'checkpoints' or is_link_or_junction(child) or not child.is_dir():
             continue
         if DOMAIN_RE.fullmatch(child.name):
             domains.append(child.name)
-    cp_path = (
-        mem_root / norm_domain / 'checkpoints' / 'LATEST.json'
-        if norm_domain else mem_root / 'checkpoints' / 'LATEST.json'
+    cp_dir = (
+        _safe_subdir(mem_root, norm_domain, 'checkpoints', create=False)
+        if norm_domain else _safe_subdir(mem_root, 'checkpoints', create=False)
     )
+    cp_path = cp_dir / 'LATEST.json'
+    if is_link_or_junction(cp_path):
+        raise StateError('MEMORY_CHECKPOINT_SYMLINK')
     latest_cp = None
-    if cp_path.is_file() and not is_link_or_junction(cp_path):
+    if cp_path.is_file():
         try:
             cp_doc = json.loads(cp_path.read_text(encoding='utf-8'))
             if isinstance(cp_doc, dict):
+                af = cp_doc.get('affectedFiles')
                 latest_cp = {
                     'checkpointId': cp_doc.get('checkpointId'),
                     'cutIndex': cp_doc.get('cutIndex'),
                     'cutHash': cp_doc.get('cutHash'),
-                    'affectedFiles': cp_doc.get('affectedFiles', [])[:10],
+                    'affectedFiles': af[:10] if isinstance(af, list) else [],
                 }
         except (ValueError, OSError):
             latest_cp = None
@@ -1005,7 +1032,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
         raise StateError('TRACE_SYMLINK')
     if trace_path.is_file():
         trace_rows, _ = pt.read_events(trace_path)
-        if trace_rows:
+        if trace_rows and isinstance(trace_rows[-1], dict):
             trace_head = trace_rows[-1].get('hash')
     inv_rows = None
     inv_path = state / 'INVENTARIO-PIEZAS.jsonl'
@@ -1089,7 +1116,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
                 'baselineCommit': run_state.get('baselineCommit'),
                 'lastVerifiedCommit': run_state.get('lastVerifiedCommit'),
                 'nextAction': next_action,
-                'pendingCount': len(run_state.get('pending', [])),
+                'pendingCount': len(run_state.get('pending')) if isinstance(run_state.get('pending'), list) else 0,
             },
             'heads': {'traceHead': trace_head, 'ledgerHead': ledger_head, 'ledgerRows': ledger_count},
             'counts': {
@@ -1153,7 +1180,29 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
         elif memory_refs is not None:
             memory_refs = None
         else:
-            return final_cand
+            # Hard budget fallback: compact skeleton so used_bytes strictly respects max_bytes
+            compact = {
+                'status': overall,
+                'run': {
+                    'runId': str(run_state.get('runId', ''))[:64],
+                    'phase': run_state.get('phase'),
+                    'status': run_state.get('status'),
+                },
+                'heads': {'traceHead': trace_head[:16] if isinstance(trace_head, str) else None},
+                'budget': {
+                    'max_bytes': max_bytes,
+                    'used_bytes': 0,
+                    'truncated': True,
+                    'omitted': dict(omitted),
+                },
+                'confinement': STATE_CONFINEMENT,
+            }
+            for _ in range(4):
+                sz = _size(compact)
+                if compact['budget']['used_bytes'] == sz:
+                    break
+                compact['budget']['used_bytes'] = sz
+            return compact
 
 
 def _parse_json_arg(raw: str | None, expected_type: type, label: str):

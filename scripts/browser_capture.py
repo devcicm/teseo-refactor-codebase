@@ -18,9 +18,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sys
 import urllib.parse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from path_policy import is_link_or_junction  # noqa: E402
 
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
@@ -80,6 +84,7 @@ def _run_playwright_capture(url: str, selectors: list[str], timeout_ms: int) -> 
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
+        page = None
         try:
             page = browser.new_page()
             page.on('console', lambda m: (
@@ -98,6 +103,8 @@ def _run_playwright_capture(url: str, selectors: list[str], timeout_ms: int) -> 
                 dom_assertions.append({'selector': sel, 'passed': count > 0, 'matches': count})
                 actions.append(f'assert:{sel}')
         finally:
+            if page is not None:
+                page.close()
             browser.close()
 
     return {
@@ -128,6 +135,17 @@ def capture_and_sign(
 ) -> dict:
     if not isinstance(workflow_id, str) or not workflow_id.strip():
         raise CaptureError('INVALID_WORKFLOW_ID')
+    if not isinstance(out_path, (str, Path)):
+        raise CaptureError('INVALID_OUT_PATH')
+    raw_out = Path(out_path)
+    if is_link_or_junction(raw_out):
+        raise CaptureError(f'OUT_PATH_SYMLINK_REFUSED:{raw_out}')
+    for parent in raw_out.parents:
+        if is_link_or_junction(parent):
+            raise CaptureError(f'OUT_PATH_SYMLINK_REFUSED:{parent}')
+    if selectors is not None:
+        if not isinstance(selectors, list) or not all(isinstance(s, str) and s.strip() for s in selectors):
+            raise CaptureError('INVALID_SELECTORS')
     _validate_url(url, allow_remote)
 
     if runner_fn is None:
@@ -150,11 +168,14 @@ def capture_and_sign(
     else:
         evidence_entry = runner_fn(url, selectors or [], timeout_ms)
 
+    if not isinstance(evidence_entry, dict) or not evidence_entry or not isinstance(evidence_entry.get('tool'), str):
+        raise CaptureError('EMPTY_OR_INVALID_BROWSER_EVIDENCE')
+
     payload = {workflow_id: evidence_entry}
     raw_bytes = (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    out_path = Path(out_path).resolve()
+    out_path = raw_out.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(out_path.name + '.tmp')
+    tmp_path = out_path.with_name(f'.{out_path.name}.{secrets.token_hex(8)}.tmp')
     try:
         with tmp_path.open('wb') as f:
             f.write(raw_bytes)
@@ -211,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
                 a.workflow_id, a.url, a.out,
                 selectors=a.assert_selector, timeout_ms=a.timeout_ms, allow_remote=a.allow_remote,
             )
-    except (CaptureError, OSError, ValueError) as exc:
+    except Exception as exc:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))

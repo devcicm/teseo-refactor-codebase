@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import sys
 import urllib.parse
@@ -28,12 +29,29 @@ class SnapshotError(ValueError):
 
 
 def _reject_remote_target(db_arg: str) -> Path:
+    if not isinstance(db_arg, str) or not db_arg.strip():
+        raise SnapshotError('EMPTY_DB_TARGET')
     if REMOTE_SCHEME_RE.match(db_arg.strip()):
         raise SnapshotError(f'EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE:{db_arg.split("://", 1)[0]}')
-    raw_p = Path(db_arg)
+    raw_p = Path(db_arg.strip())
     if is_link_or_junction(raw_p):
         raise SnapshotError('DB_PATH_IS_SYMLINK')
+    for parent in raw_p.parents:
+        if is_link_or_junction(parent):
+            raise SnapshotError('DB_PATH_IS_SYMLINK')
     return raw_p.resolve()
+
+
+def _check_safe_output_path(path: Path, label: str) -> Path:
+    if not isinstance(path, (str, Path)):
+        raise SnapshotError(f'INVALID_{label}')
+    raw = Path(path)
+    if is_link_or_junction(raw):
+        raise SnapshotError(f'{label}_SYMLINK_REFUSED:{raw}')
+    for parent in raw.parents:
+        if is_link_or_junction(parent):
+            raise SnapshotError(f'{label}_SYMLINK_REFUSED:{parent}')
+    return raw.resolve()
 
 
 def _sha256_file(path: Path) -> str:
@@ -51,6 +69,8 @@ def _sqlite_ro_uri(path: Path) -> str:
 def _inspect_sqlite(path: Path) -> dict:
     if not path.is_file():
         raise SnapshotError(f'DB_FILE_NOT_FOUND:{path}')
+    if path.stat().st_size == 0:
+        raise SnapshotError(f'EMPTY_DB_FILE:{path}')
     conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     try:
         cur = conn.cursor()
@@ -88,14 +108,14 @@ def _inspect_sqlite(path: Path) -> dict:
         conn.close()
 
 
-def _atomic_write_text(path: Path, text: str):
-    tmp = path.with_name(path.name + '.tmp')
+def _write_temp_text(path: Path, text: str) -> Path:
+    tmp = path.with_name(f'.{path.name}.{secrets.token_hex(8)}.tmp')
     try:
         with tmp.open('wb') as f:
             f.write(text.encode('utf-8'))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        return tmp
     except BaseException:
         if tmp.exists():
             try:
@@ -111,16 +131,17 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         raise SnapshotError(f'DB_FILE_NOT_FOUND:{src_path}')
     if src_path.stat().st_size == 0:
         raise SnapshotError(f'EMPTY_DB_FILE:{src_path}')
-    out_db = out_db.resolve()
-    meta_path = meta_path.resolve()
+    out_db = _check_safe_output_path(out_db, 'SNAPSHOT_DB')
+    meta_path = _check_safe_output_path(meta_path, 'SNAPSHOT_META')
     if out_db == src_path:
         raise SnapshotError('SNAPSHOT_PATH_EQUALS_SOURCE_DB')
+    if meta_path.is_dir() or out_db.is_dir():
+        raise SnapshotError('SNAPSHOT_OUTPUT_IS_DIRECTORY')
     out_db.parent.mkdir(parents=True, exist_ok=True)
     meta_path.parent.mkdir(parents=True, exist_ok=True)
 
-    tmp_db = out_db.with_name(out_db.name + '.tmp')
-    if tmp_db.exists():
-        tmp_db.unlink()
+    tmp_db = out_db.with_name(f'.{out_db.name}.{secrets.token_hex(8)}.tmp')
+    tmp_meta: Path | None = None
 
     src_conn = sqlite3.connect(_sqlite_ro_uri(src_path), uri=True)
     dst_conn = None
@@ -143,27 +164,37 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
             dst_conn.close()
         src_conn.close()
 
-    os.replace(tmp_db, out_db)
-    inspected = _inspect_sqlite(out_db)
-    snap_sha = _sha256_file(out_db)
-    meta = {
-        'version': SNAPSHOT_VERSION,
-        'engine': 'sqlite3',
-        'sourceDb': str(src_path),
-        'snapshotDb': str(out_db),
-        'snapshotSha256': snap_sha,
-        'tables': inspected['tables'],
-        'objects': inspected['objects'],
-        'userVersion': inspected['userVersion'],
-    }
-    _atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + '\n')
+    try:
+        inspected = _inspect_sqlite(tmp_db)
+        snap_sha = _sha256_file(tmp_db)
+        meta = {
+            'version': SNAPSHOT_VERSION,
+            'engine': 'sqlite3',
+            'sourceDb': str(src_path),
+            'snapshotDb': str(out_db),
+            'snapshotSha256': snap_sha,
+            'tables': inspected['tables'],
+            'objects': inspected['objects'],
+            'userVersion': inspected['userVersion'],
+        }
+        tmp_meta = _write_temp_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + '\n')
+        os.replace(tmp_db, out_db)
+        os.replace(tmp_meta, meta_path)
+    except BaseException:
+        for leftover in (tmp_db, tmp_meta):
+            if leftover is not None and leftover.exists():
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+        raise
     return {'status': 'VERIFIED', 'action': 'capture', 'meta': meta}
 
 
 def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
     target = _reject_remote_target(db_arg)
-    meta = json.loads(meta_path.read_text(encoding='utf-8'))
-    if meta.get('version') != SNAPSHOT_VERSION:
+    meta = json.loads(Path(meta_path).read_text(encoding='utf-8'))
+    if not isinstance(meta, dict) or meta.get('version') != SNAPSHOT_VERSION:
         raise SnapshotError('BAD_SNAPSHOT_META_VERSION')
     expected_tables = meta.get('tables', {})
     expected_objects = meta.get('objects', {})
@@ -205,8 +236,8 @@ def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
 
 def restore_snapshot(meta_path: Path, db_arg: str) -> dict:
     target = _reject_remote_target(db_arg)
-    meta = json.loads(meta_path.read_text(encoding='utf-8'))
-    if meta.get('version') != SNAPSHOT_VERSION:
+    meta = json.loads(Path(meta_path).read_text(encoding='utf-8'))
+    if not isinstance(meta, dict) or meta.get('version') != SNAPSHOT_VERSION:
         raise SnapshotError('BAD_SNAPSHOT_META_VERSION')
     snap_db = Path(meta['snapshotDb']).resolve()
     if not snap_db.is_file():
@@ -215,16 +246,47 @@ def restore_snapshot(meta_path: Path, db_arg: str) -> dict:
     if actual_sha != meta.get('snapshotSha256'):
         raise SnapshotError('SNAPSHOT_SHA256_MISMATCH')
 
+    # ACID atomic restore: backup into randomized .tmp file, then os.replace()
+    tmp_target = target.with_name(f'.{target.name}.{secrets.token_hex(8)}.tmp')
     src_conn = sqlite3.connect(_sqlite_ro_uri(snap_db), uri=True)
     dst_conn = None
     try:
-        dst_conn = sqlite3.connect(str(target))
+        dst_conn = sqlite3.connect(str(tmp_target))
         src_conn.backup(dst_conn)
         dst_conn.commit()
+    except BaseException:
+        if dst_conn is not None:
+            dst_conn.close()
+            dst_conn = None
+        if tmp_target.exists():
+            try:
+                tmp_target.unlink()
+            except OSError:
+                pass
+        raise
     finally:
         if dst_conn is not None:
             dst_conn.close()
         src_conn.close()
+
+    try:
+        os.replace(tmp_target, target)
+    except BaseException:
+        if tmp_target.exists():
+            try:
+                tmp_target.unlink()
+            except OSError:
+                pass
+        raise
+
+    # Clean stale WAL/SHM sidecars if present so restored DB is consistent
+    for suffix in ('-wal', '-shm'):
+        sidecar = Path(str(target) + suffix)
+        if sidecar.is_file() and not is_link_or_junction(sidecar):
+            try:
+                sidecar.unlink()
+            except OSError:
+                pass
 
     verify = diff_snapshot(meta_path, str(target))
     if verify['status'] != 'VERIFIED':

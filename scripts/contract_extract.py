@@ -295,6 +295,13 @@ def _route_matches(declared_method: str, declared_path: str, extracted_routes: l
 
 def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclared: bool = False) -> dict:
     """Reconcile extracted source routes/forms against service contract or workflow registry."""
+    if extracted.get('parseErrors'):
+        return {
+            'status': 'UNVERIFIED',
+            'problems': [],
+            'warnings': ['EXTRACTION_PARSE_ERRORS:' + str(len(extracted['parseErrors']))],
+            'extracted': extracted,
+        }
     if extracted['filesScanned'] == 0:
         return {'status': 'UNVERIFIED', 'problems': [], 'warnings': ['ZERO_SOURCE_FILES_SCANNED'], 'extracted': extracted}
     if not isinstance(contract, dict):
@@ -304,7 +311,7 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
     declared_routes: list[tuple[str, str, str, dict | None]] = []  # (id, method, path, formSchema)
     if version == 'teseo-service-contract-v1':
         for prod in contract.get('producers', []):
-            if isinstance(prod, dict) and prod.get('method') and prod.get('path'):
+            if isinstance(prod, dict) and isinstance(prod.get('method'), str) and isinstance(prod.get('path'), str):
                 declared_routes.append((str(prod.get('id', '?')), prod['method'], prod['path'], prod.get('requestSchema')))
     elif version == 'teseo-workflow-registry-v1':
         for wf in contract.get('workflows', []):
@@ -312,7 +319,7 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
                 continue
             wid = str(wf.get('id', '?'))
             for step in wf.get('steps', []):
-                if isinstance(step, dict) and step.get('method') and step.get('path'):
+                if isinstance(step, dict) and isinstance(step.get('method'), str) and isinstance(step.get('path'), str):
                     declared_routes.append((f'{wid}.{step.get("id", "?")}', step['method'], step['path'], step.get('formSchema')))
     else:
         raise ExtractError(f'UNSUPPORTED_CONTRACT_VERSION:{version}')
@@ -334,8 +341,9 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
 
     forms_by_key: dict[tuple[str, str], list[dict]] = {}
     for f in ext_forms:
-        if f['action']:
-            forms_by_key.setdefault((f['method'], _normalize_route_path(f['action'])), []).append(f)
+        if isinstance(f.get('action'), str) and f['action']:
+            clean_action = f['action'].split('?', 1)[0]
+            forms_by_key.setdefault((f['method'], _normalize_route_path(clean_action)), []).append(f)
 
     # 1. Every declared route must exist in source code
     decl_exact: set[tuple[str, str]] = set()

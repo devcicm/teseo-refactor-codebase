@@ -353,6 +353,47 @@ class HiveHardeningRegressions(unittest.TestCase):
             finally:
                 cn.close()
 
+            # Refutation regressions:
+            # 1. Partial SQLite mutation + exception inside step restores DB before retry
+            seen_vals = []
+            def mutate_then_crash(c):
+                cn = sqlite3.connect(str(db))
+                try:
+                    seen_vals.append(cn.execute('SELECT val FROM items WHERE id = 1').fetchone()[0])
+                    cn.execute("UPDATE items SET val = 'DIRTY' WHERE id = 1")
+                    cn.commit()
+                finally:
+                    cn.close()
+                raise RuntimeError('crash_after_commit')
+
+            crash_step = sr.make_sqlite_snapshot_step('crash_step', db, t / 's2.sqlite', t / 's2.json', mutate_then_crash)
+            crash_out = sr.run_saga([crash_step], max_retries=1)
+            self.assertEqual(crash_out['status'], 'BLOCKED')
+            self.assertEqual(seen_vals, ['good', 'good'])
+            cn = sqlite3.connect(str(db))
+            try:
+                self.assertEqual(cn.execute('SELECT val FROM items WHERE id = 1').fetchone()[0], 'good')
+            finally:
+                cn.close()
+
+            # 2. context_brief strictly honors max_bytes=512
+            br512 = ts.context_brief(st, max_bytes=512)
+            self.assertLessEqual(br512['budget']['used_bytes'], 512)
+            self.assertLessEqual(len(json.dumps(br512, ensure_ascii=False, separators=(',', ':')).encode('utf-8')), 512)
+
+            # 3. read_domain_memory detects tampered NOTES.jsonl sha256 -> BLOCKED
+            notes_file = st / 'memory' / 'backend' / 'NOTES.jsonl'
+            with notes_file.open('ab') as f:
+                f.write(b'{"domain":"backend","refId":"fake","file":"a.py","summary":"tampered","sha256":"0000"}\n')
+            tampered_mem = ts.read_domain_memory(st, 'backend')
+            self.assertEqual(tampered_mem['status'], 'BLOCKED')
+
+            # 4. state_snapshot.diff_snapshot rejects 0-byte DB
+            zero_db = t / 'zero.sqlite'; zero_db.write_bytes(b'')
+            with self.assertRaises(ss.SnapshotError) as zctx:
+                ss.diff_snapshot(t / 's2.json', str(zero_db))
+            self.assertIn('EMPTY_DB_FILE', str(zctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

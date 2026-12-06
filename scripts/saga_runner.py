@@ -21,9 +21,14 @@ import state_snapshot  # noqa: E402
 
 PASS_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK'})
 KNOWN_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK', 'BLOCKED', 'FAIL', 'PARTIAL', 'UNVERIFIED'})
+RESERVED_STEP_IDS = frozenset({'__validate__'})
 
 
 class SagaError(ValueError):
+    pass
+
+
+class _InvalidValidatorOutput(SagaError):
     pass
 
 
@@ -45,11 +50,15 @@ def run_saga(
         raise SagaError('EMPTY_SAGA_STEPS')
     if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
         raise SagaError('INVALID_MAX_RETRIES')
+    if context is not None and not isinstance(context, dict):
+        raise SagaError('INVALID_CONTEXT')
 
     seen: set[str] = set()
     for st in steps:
         if not isinstance(st, SagaStep) or not isinstance(st.step_id, str) or not st.step_id.strip():
             raise SagaError('INVALID_SAGA_STEP')
+        if st.step_id in RESERVED_STEP_IDS:
+            raise SagaError(f'RESERVED_STEP_ID:{st.step_id}')
         if st.step_id in seen:
             raise SagaError(f'DUPLICATE_SAGA_STEP:{st.step_id}')
         if not callable(st.action) or not callable(st.compensate):
@@ -132,16 +141,28 @@ def make_sqlite_snapshot_step(
     meta_path: Path,
     action: Callable[[dict[str, Any]], Any],
 ) -> SagaStep:
-    """Wrap an action on a local SQLite DB with automatic ACID snapshot + SAGA restore."""
+    """Wrap an action on a local SQLite DB with automatic ACID snapshot + SAGA restore.
+
+    If `action(ctx)` mutates the DB and then raises before returning, the snapshot is
+    restored immediately so partial mutations never leak into retries or final state.
+    """
+    if not isinstance(step_id, str) or not step_id.strip() or step_id in RESERVED_STEP_IDS:
+        raise SagaError('INVALID_SAGA_STEP')
     if not callable(action):
         raise SagaError(f'STEP_MISSING_CALLABLE:{step_id}')
+    if not isinstance(db_path, (str, Path)) or not isinstance(snapshot_path, (str, Path)) or not isinstance(meta_path, (str, Path)):
+        raise SagaError(f'INVALID_SNAPSHOT_PATHS:{step_id}')
     db_p = Path(db_path)
     snap_p = Path(snapshot_path)
     meta_p = Path(meta_path)
 
     def _exec(ctx: dict[str, Any]) -> Any:
         state_snapshot.capture_snapshot(str(db_p), snap_p, meta_p)
-        return action(ctx)
+        try:
+            return action(ctx)
+        except BaseException:
+            state_snapshot.restore_snapshot(meta_p, str(db_p))
+            raise
 
     def _comp(_ctx: dict[str, Any]) -> Any:
         return state_snapshot.restore_snapshot(meta_p, str(db_p))
@@ -172,11 +193,15 @@ def run_validated_saga(
         raise SagaError('INVALID_ON_RETRY')
     if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
         raise SagaError('INVALID_MAX_RETRIES')
+    if context is not None and not isinstance(context, dict):
+        raise SagaError('INVALID_CONTEXT')
 
     seen: set[str] = set()
     for st in steps:
         if not isinstance(st, SagaStep) or not isinstance(st.step_id, str) or not st.step_id.strip():
             raise SagaError('INVALID_SAGA_STEP')
+        if st.step_id in RESERVED_STEP_IDS:
+            raise SagaError(f'RESERVED_STEP_ID:{st.step_id}')
         if st.step_id in seen:
             raise SagaError(f'DUPLICATE_SAGA_STEP:{st.step_id}')
         if not callable(st.action) or not callable(st.compensate):
@@ -206,11 +231,12 @@ def run_validated_saga(
                 })
                 break
 
+        invalid_validator = False
         if failed_step is None:
             try:
                 raw_val = validator(ctx)
                 if not isinstance(raw_val, dict) or not isinstance(raw_val.get('status'), str) or raw_val['status'] not in KNOWN_STATUSES:
-                    raise SagaError('INVALID_VALIDATOR_OUTPUT')
+                    raise _InvalidValidatorOutput('INVALID_VALIDATOR_OUTPUT')
                 validation_result = raw_val
                 if raw_val['status'] in PASS_STATUSES:
                     history.append({
@@ -229,6 +255,14 @@ def run_validated_saga(
                 history.append({
                     'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
                     'status': raw_val['status'],
+                })
+            except _InvalidValidatorOutput as exc:
+                invalid_validator = True
+                failed_step = '__validate__'
+                failure_error = str(exc)
+                history.append({
+                    'attempt': attempt, 'stepId': '__validate__', 'phase': 'VALIDATE',
+                    'status': 'FAIL', 'error': failure_error,
                 })
             except Exception as exc:
                 failed_step = '__validate__'
@@ -260,6 +294,18 @@ def run_validated_saga(
                 'failureError': failure_error,
                 'validation': validation_result,
                 'compensationErrors': comp_errors,
+                'history': history,
+            }
+
+        if invalid_validator:
+            return {
+                'status': 'BLOCKED',
+                'reason': 'INVALID_VALIDATOR_OUTPUT',
+                'attempts': attempt,
+                'compensated': True,
+                'failedStep': failed_step,
+                'failureError': failure_error,
+                'validation': validation_result,
                 'history': history,
             }
 

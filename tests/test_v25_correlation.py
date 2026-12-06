@@ -195,6 +195,49 @@ class CorrelationGraphTests(unittest.TestCase):
             out2 = json.loads(r2.stdout)
             self.assertEqual(len(out2['downstream']), 2)
 
+    def test_refutation_circular_dependencies_directed_impact_and_strict_trace(self):
+        # 1. Circular dependencies in IMPORTS, CONSUMES, EXECUTES, self-loop & fieldMappings are BLOCKED
+        cyc_doc = {
+            'version': cg.CORRELATION_VERSION,
+            'nodes': [
+                {'id': 'dom:core', 'kind': 'domain'},
+                {'id': 'svc:a', 'kind': 'service'},
+                {'id': 'svc:b', 'kind': 'service'},
+            ],
+            'edges': [
+                {'from': 'dom:core', 'to': 'svc:a', 'relation': 'OWNS'},
+                {'from': 'dom:core', 'to': 'svc:b', 'relation': 'OWNS'},
+                {'from': 'svc:a', 'to': 'svc:b', 'relation': 'IMPORTS'},
+                {'from': 'svc:b', 'to': 'svc:a', 'relation': 'IMPORTS'},
+                {'from': 'svc:a', 'to': 'svc:a', 'relation': 'EXECUTES'},
+            ],
+            'fieldMappings': [
+                {'id': 'fm:1', 'sourceNode': 'svc:a', 'sourceField': 'x', 'sourceType': 'string', 'targetNode': 'svc:b', 'targetField': 'y', 'targetType': 'string'},
+                {'id': 'fm:2', 'sourceNode': 'svc:b', 'sourceField': 'y', 'sourceType': 'string', 'targetNode': 'svc:a', 'targetField': 'x', 'targetType': 'string'},
+                {'id': 'fm:self', 'sourceNode': 'svc:a', 'sourceField': 'z', 'sourceType': 'string', 'targetNode': 'svc:a', 'targetField': 'z', 'targetType': 'string'},
+            ],
+        }
+        res = cg.validate_correlation_graph(cyc_doc)
+        self.assertEqual(res['status'], 'BLOCKED')
+        joined = ' '.join(res['problems'])
+        self.assertIn('CIRCULAR_DEPENDENCY:IMPORTS', joined)
+        self.assertIn('SELF_LOOP_EDGE', joined)
+        self.assertIn('FIELD_MAPPING_CYCLE', joined)
+        self.assertIn('SELF_FIELD_MAPPING', joined)
+
+        # 2. Directed query_impact does NOT bounce from ui:page1 through ep:shared to sibling ui:page2
+        doc = _sample_graph()
+        doc['nodes'].append({'id': 'ui:page2', 'kind': 'component', 'ref': 'src/ui/Page2.tsx:1'})
+        doc['edges'].append({'from': 'dom:frontend', 'to': 'ui:page2', 'relation': 'OWNS'})
+        doc['edges'].append({'from': 'ui:page2', 'to': 'ep:pay', 'relation': 'CONSUMES'})
+        imp_leaf = cg.query_impact(doc, 'ui:checkout')
+        self.assertEqual(imp_leaf['status'], 'VERIFIED')
+        self.assertNotIn('ui:page2', imp_leaf['impactedNodes'])
+
+        # 3. trace_field blocks on unknown node or unknown field
+        self.assertEqual(cg.trace_field(doc, 'ghost:node', 'x')['status'], 'BLOCKED')
+        self.assertEqual(cg.trace_field(doc, 'ep:pay', 'no_such_field')['status'], 'BLOCKED')
+
 
 if __name__ == '__main__':
     unittest.main()

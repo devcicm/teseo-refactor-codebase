@@ -101,7 +101,15 @@ def validate_graph(graph: dict, *, known_services: set[str] | None = None) -> di
             covers = []
         else:
             for pat in covers:
-                if '\\' in pat or '..' in pat.split('/') or '.git' in {p.lower() for p in pat.split('/')}:
+                segs = pat.split('/')
+                if (
+                    '\\' in pat
+                    or pat.startswith('/')
+                    or pat.endswith('/')
+                    or '//' in pat
+                    or any(s in ('', '.', '..') for s in segs)
+                    or '.git' in {p.lower() for p in segs}
+                ):
                     problems.append(f'{tid}:UNSAFE_COVER_PATTERN:{pat}')
         if not isinstance(workflows, list) or any(not _non_empty_str(w) for w in workflows):
             problems.append(f'{tid}:BAD_WORKFLOW_IDS')
