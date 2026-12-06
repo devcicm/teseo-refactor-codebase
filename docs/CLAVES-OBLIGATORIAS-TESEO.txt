@@ -128,4 +128,20 @@ D) Cuatro invariantes matematicas (si falla una -> BLOCKED):
    4. Acotamiento exacto: al tocar un nodo x, el impacto y las pruebas se
       derivan recorriendo exclusivamente IMPORTS + CONSUMES + EXECUTES + TESTS
       alcanzables desde x (nunca correr toda la suite a ciegas).
+
+--------------------------------------------------------------------------------
+8. CLAVE: ACID_SAGA_Y_SANIDAD (Atomicidad, compensacion y filtro de datos)
+--------------------------------------------------------------------------------
+- ACID y escrituras atomicas: toda persistencia de artefactos, snapshots o
+  evidencia se escribe a archivo temporal (.tmp) + fsync + os.replace(), con
+  limpieza en fallo para impedir archivos truncados o estados a medias.
+- Patron SAGA (scripts/saga_runner.py): toda secuencia multipaso declara una
+  accion compensatoria por paso. Ante un fallo en el paso k, se compensan en
+  orden inverso (k-1 -> ... -> 1) los pasos previos para restaurar el estado
+  anterior antes de reintentar (nunca reciclar un stepId recuperado). Si una
+  compensacion falla -> BLOCKED (COMPENSATION_FAILED).
+- Filtro de sanidad entrada -> proceso -> salida: validar tipos estrictos
+  antes de operar (cero TypeError por dict/list en sets, cero BD de 0 bytes,
+  cero archivos binarios/corruptos reportados como VERIFIED) y verificar el
+  encoding UTF del SO (environment_probe.py -> encoding_and_os).
 ================================================================================

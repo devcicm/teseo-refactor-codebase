@@ -88,7 +88,7 @@ def _validate_schema_map(schema, label: str, problems: list[str]) -> dict[str, s
         return {}
     out = {}
     for field, ftype in schema.items():
-        if not isinstance(field, str) or not field.strip() or ftype not in JSON_TYPES:
+        if not isinstance(field, str) or not field.strip() or not isinstance(ftype, str) or ftype not in JSON_TYPES:
             problems.append(f'{label}:BAD_FIELD_TYPE:{field}')
         else:
             out[field] = ftype
@@ -129,7 +129,7 @@ def validate_contract_alignment(contract: dict) -> dict:
         if not isinstance(pid, str) or not pid.strip() or pid in by_id:
             problems.append(f'{tag}:BAD_OR_DUPLICATE_ID')
             continue
-        if method not in HTTP_METHODS:
+        if not isinstance(method, str) or method not in HTTP_METHODS:
             problems.append(f'{pid}:BAD_METHOD')
         if not isinstance(path, str) or not path.startswith('/'):
             problems.append(f'{pid}:BAD_PATH')
@@ -209,7 +209,7 @@ def validate_contract_alignment(contract: dict) -> dict:
         seen_consumers.add(cid)
         if not isinstance(consumer_name, str) or not consumer_name.strip():
             problems.append(f'{cid}:MISSING_CONSUMER_NAME')
-        if method not in HTTP_METHODS or not isinstance(path, str) or not path.startswith('/'):
+        if not isinstance(method, str) or method not in HTTP_METHODS or not isinstance(path, str) or not path.startswith('/'):
             problems.append(f'{cid}:BAD_ROUTE')
             continue
         key = (method, path)

@@ -118,6 +118,10 @@ def _type_compatible(expected: str, actual: str) -> bool:
     return False
 
 
+def _in_set(value, valid: set[str]) -> bool:
+    return isinstance(value, str) and value in valid
+
+
 def _validate_schema_map(schema, label: str, problems: list[str]) -> dict[str, str]:
     if schema is None:
         return {}
@@ -126,7 +130,7 @@ def _validate_schema_map(schema, label: str, problems: list[str]) -> dict[str, s
         return {}
     out: dict[str, str] = {}
     for field, ftype in schema.items():
-        if not isinstance(field, str) or not field.strip() or ftype not in JSON_TYPES:
+        if not isinstance(field, str) or not field.strip() or not _in_set(ftype, JSON_TYPES):
             problems.append(f'{label}:BAD_FIELD_TYPE:{field}')
         else:
             out[field] = ftype
@@ -266,7 +270,7 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 else:
                     seen_debt.add(did)
                     sev = item.get('severity', 'medium')
-                    if sev not in DEBT_SEVERITIES:
+                    if not _in_set(sev, DEBT_SEVERITIES):
                         problems.append(f'TECHNICAL_DEBT_BAD_SEVERITY:{did}:{sev}')
                     elif sev == 'critical':
                         problems.append(f'TECHNICAL_DEBT_CRITICAL_NOT_ALLOWED:{did}')
@@ -291,11 +295,11 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
             protocol = svc.get('protocol')
             if not _non_empty_str(svc.get('name')):
                 problems.append(f'{sid}:MISSING_SERVICE_NAME')
-            if kind not in SERVICE_KINDS:
+            if not _in_set(kind, SERVICE_KINDS):
                 problems.append(f'{sid}:BAD_SERVICE_KIND')
-            if category not in SERVICE_CATEGORIES:
+            if not _in_set(category, SERVICE_CATEGORIES):
                 problems.append(f'{sid}:BAD_SERVICE_CATEGORY:{category}')
-            if protocol not in SERVICE_PROTOCOLS:
+            if not _in_set(protocol, SERVICE_PROTOCOLS):
                 problems.append(f'{sid}:BAD_SERVICE_PROTOCOL')
             if not _non_empty_str(svc.get('endpointOrHost')):
                 problems.append(f'{sid}:MISSING_ENDPOINT_OR_HOST')
@@ -358,7 +362,7 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 problems.append(f'{wid}:BAD_REQUIRES_BROWSER_E2E')
                 req_browser = False
             iso_tags = wf.get('iso25010Characteristics', [])
-            if not isinstance(iso_tags, list) or any(t not in ISO25010_CHARACTERISTICS for t in iso_tags):
+            if not isinstance(iso_tags, list) or any(not _in_set(t, ISO25010_CHARACTERISTICS) for t in iso_tags):
                 problems.append(f'{wid}:INVALID_ISO25010_CHARACTERISTIC')
             steps_raw = wf.get('steps')
             if not isinstance(steps_raw, list) or not steps_raw:
@@ -383,11 +387,11 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                 else:
                     used_services.add(sid)
                 skind = step.get('kind')
-                if skind not in STEP_KINDS:
+                if not _in_set(skind, STEP_KINDS):
                     problems.append(f'{wid}.{step_id}:BAD_STEP_KIND:{skind}')
                 method = step.get('method')
                 path = step.get('path')
-                if method is not None and method not in HTTP_METHODS:
+                if method is not None and not _in_set(method, HTTP_METHODS):
                     problems.append(f'{wid}.{step_id}:BAD_HTTP_METHOD:{method}')
                 if path is not None and (not isinstance(path, str) or not path.startswith('/')):
                     problems.append(f'{wid}.{step_id}:BAD_PATH:{path}')

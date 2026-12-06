@@ -484,6 +484,15 @@
       ]
     },
     {
+      "id": "SAGA_COMPENSATION_ENGINE",
+      "status": "TESTED_SCOPE",
+      "claim": "Orquestador determinista saga_runner.py con patron SAGA: exige accion y compensacion por paso, ejecuta compensaciones en orden inverso ante fallos, permite reintento acotado tras compensacion limpia y bloquea con COMPENSATION_FAILED si una compensacion falla",
+      "evidence": [
+        "scripts/saga_runner.py",
+        "tests/test_v25_hive_hardening.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",

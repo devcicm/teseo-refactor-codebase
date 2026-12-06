@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -87,30 +88,62 @@ def _inspect_sqlite(path: Path) -> dict:
         conn.close()
 
 
+def _atomic_write_text(path: Path, text: str):
+    tmp = path.with_name(path.name + '.tmp')
+    try:
+        with tmp.open('wb') as f:
+            f.write(text.encode('utf-8'))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
     src_path = _reject_remote_target(db_arg)
     if not src_path.is_file():
         raise SnapshotError(f'DB_FILE_NOT_FOUND:{src_path}')
+    if src_path.stat().st_size == 0:
+        raise SnapshotError(f'EMPTY_DB_FILE:{src_path}')
     out_db = out_db.resolve()
     meta_path = meta_path.resolve()
     if out_db == src_path:
         raise SnapshotError('SNAPSHOT_PATH_EQUALS_SOURCE_DB')
     out_db.parent.mkdir(parents=True, exist_ok=True)
     meta_path.parent.mkdir(parents=True, exist_ok=True)
-    if out_db.exists():
-        out_db.unlink()
+
+    tmp_db = out_db.with_name(out_db.name + '.tmp')
+    if tmp_db.exists():
+        tmp_db.unlink()
 
     src_conn = sqlite3.connect(_sqlite_ro_uri(src_path), uri=True)
     dst_conn = None
     try:
-        dst_conn = sqlite3.connect(str(out_db))
+        dst_conn = sqlite3.connect(str(tmp_db))
         src_conn.backup(dst_conn)
         dst_conn.commit()
+    except BaseException:
+        if dst_conn is not None:
+            dst_conn.close()
+            dst_conn = None
+        if tmp_db.exists():
+            try:
+                tmp_db.unlink()
+            except OSError:
+                pass
+        raise
     finally:
         if dst_conn is not None:
             dst_conn.close()
         src_conn.close()
 
+    os.replace(tmp_db, out_db)
     inspected = _inspect_sqlite(out_db)
     snap_sha = _sha256_file(out_db)
     meta = {
@@ -123,7 +156,7 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         'objects': inspected['objects'],
         'userVersion': inspected['userVersion'],
     }
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    _atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + '\n')
     return {'status': 'VERIFIED', 'action': 'capture', 'meta': meta}
 
 

@@ -183,6 +183,73 @@ class HiveHardeningRegressions(unittest.TestCase):
             io_mod.propose_order(['a'], {'a': False}, {'a': set()}, [('a', 'unknown')])
         self.assertIn('UNKNOWN_BRANCH_IN_DECLARED', str(ctx.exception))
 
+    def test_sanity_filter_unhashables_empty_db_binary_py_and_saga_compensation_retry(self):
+        import contract_check as cc
+        import saga_runner as sr
+
+        # Unhashable dict/list fields must return BLOCKED, never TypeError
+        r_wc = wc.validate_registry({
+            'version': 'teseo-workflow-registry-v1',
+            'governance': {'permitted': ['a'], 'prohibited': ['b'], 'technicalDebt': []},
+            'services': [{'id': 's1', 'name': 'S', 'kind': {'bad': 1}, 'category': ['x'], 'protocol': {'p': 1}, 'endpointOrHost': '127.0.0.1', 'owner': 'o'}],
+            'workflows': [{'id': 'w1', 'name': 'W', 'domain': 'd', 'workspace': 'w', 'isolation': 'i', 'expectedFinalState': 'e',
+                           'steps': [{'id': 'st', 'serviceId': 's1', 'kind': {'k': 1}, 'method': ['GET'], 'path': '/a', 'controller': 'c'}]}],
+        })
+        self.assertEqual(r_wc['status'], 'BLOCKED')
+        self.assertEqual(tm.validate_graph({
+            'version': 'teseo-test-graph-v1',
+            'tests': [{'id': 't1', 'domain': {'bad': 1}, 'component': 'c', 'serviceId': 's', 'target': 't', 'covers': ['a.py']}],
+        })['status'], 'BLOCKED')
+        self.assertEqual(cc.validate_contract_alignment({
+            'version': 'teseo-service-contract-v1',
+            'producers': [{'id': 'p1', 'method': {'m': 1}, 'path': '/a', 'controller': 'c', 'status': 200, 'contentType': 'text/plain'}],
+            'consumers': [],
+        })['status'], 'BLOCKED')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 0-byte SQLite rejected as EMPTY_DB_FILE
+            empty_db = t / 'empty.sqlite'; empty_db.write_bytes(b'')
+            with self.assertRaises(ss.SnapshotError) as ctx_db:
+                ss.capture_snapshot(str(empty_db), t / 'out.sqlite', t / 'out.json')
+            self.assertIn('EMPTY_DB_FILE', str(ctx_db.exception))
+
+            # Corrupt/binary .py cannot return VERIFIED in contract_extract
+            bdir = t / 'bdir'; bdir.mkdir()
+            (bdir / 'bad.py').write_bytes(b'\x00\xff\xfedef broken(\n')
+            ext = ce.extract_project(bdir)
+            self.assertEqual(ext['status'], 'UNVERIFIED')
+            self.assertTrue(ext['parseErrors'])
+
+        # SAGA reverse compensation + clean retry on attempt 2
+        log = []
+        state = {'balance': 100, 'fail_once': True}
+        def s1_do(c): c['balance'] -= 30; log.append('do:s1')
+        def s1_undo(c): c['balance'] += 30; log.append('undo:s1')
+        def s2_do(c): c['balance'] -= 20; log.append('do:s2')
+        def s2_undo(c): c['balance'] += 20; log.append('undo:s2')
+        def s3_do(c):
+            log.append('do:s3')
+            if c['fail_once']:
+                c['fail_once'] = False
+                raise RuntimeError('transient')
+        def s3_undo(c): log.append('undo:s3')
+
+        steps = [sr.SagaStep('s1', s1_do, s1_undo), sr.SagaStep('s2', s2_do, s2_undo), sr.SagaStep('s3', s3_do, s3_undo)]
+        res = sr.run_saga(steps, context=state, max_retries=1)
+        self.assertEqual(res['status'], 'VERIFIED')
+        self.assertEqual(res['attempts'], 2)
+        self.assertEqual(state['balance'], 50)
+        self.assertEqual(log, ['do:s1', 'do:s2', 'do:s3', 'undo:s2', 'undo:s1', 'do:s1', 'do:s2', 'do:s3'])
+
+        # Failed compensation -> BLOCKED COMPENSATION_FAILED
+        bad_res = sr.run_saga([
+            sr.SagaStep('s1', lambda c: None, lambda c: (_ for _ in ()).throw(RuntimeError('undo_err'))),
+            sr.SagaStep('s2', lambda c: (_ for _ in ()).throw(RuntimeError('boom')), lambda c: None),
+        ])
+        self.assertEqual(bad_res['status'], 'BLOCKED')
+        self.assertEqual(bad_res['reason'], 'COMPENSATION_FAILED')
+
 
 if __name__ == '__main__':
     unittest.main()

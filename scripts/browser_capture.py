@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -153,7 +154,20 @@ def capture_and_sign(
     raw_bytes = (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     out_path = Path(out_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(raw_bytes)
+    tmp_path = out_path.with_name(out_path.name + '.tmp')
+    try:
+        with tmp_path.open('wb') as f:
+            f.write(raw_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
     digest = hashlib.sha256(raw_bytes).hexdigest()
 
     has_errors = bool(

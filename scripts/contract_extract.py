@@ -97,10 +97,14 @@ class _FormParser(HTMLParser):
             self._cur = None
 
 
-def _extract_python(rel: str, text: str, routes: list[dict]):
+def _extract_python(rel: str, text: str, routes: list[dict], parse_errors: list[str]):
+    if '\x00' in text:
+        parse_errors.append(f'BINARY_OR_NUL_BYTES:{rel}')
+        return
     try:
         tree = ast.parse(text, filename=rel)
-    except SyntaxError:
+    except (SyntaxError, ValueError) as exc:
+        parse_errors.append(f'PYTHON_PARSE_ERROR:{rel}:{type(exc).__name__}')
         return
     # Detect router/blueprint prefixes: router = APIRouter(prefix='/api') or Blueprint(..., url_prefix='/api')
     router_prefixes: dict[str, str] = {}
@@ -214,6 +218,7 @@ def extract_project(root: Path) -> dict:
     routes: list[dict] = []
     forms: list[dict] = []
     client_calls: list[dict] = []
+    parse_errors: list[str] = []
     files_scanned = 0
     truncated = False
 
@@ -238,7 +243,7 @@ def extract_project(root: Path) -> dict:
             files_scanned += 1
             rel = p.relative_to(root).as_posix()
             if ext == '.py':
-                _extract_python(rel, text, routes)
+                _extract_python(rel, text, routes, parse_errors)
             elif ext in {'.html', '.htm'}:
                 _extract_html(rel, text, forms, client_calls)
             else:
@@ -248,11 +253,17 @@ def extract_project(root: Path) -> dict:
         if truncated:
             break
 
+    status = (
+        'UNVERIFIED' if files_scanned == 0 or (parse_errors and len(parse_errors) >= files_scanned)
+        else 'PARTIAL' if parse_errors or truncated
+        else 'VERIFIED'
+    )
     return {
-        'status': 'UNVERIFIED' if files_scanned == 0 else 'VERIFIED',
+        'status': status,
         'root': str(root),
         'filesScanned': files_scanned,
         'truncated': truncated,
+        'parseErrors': sorted(parse_errors),
         'routes': routes,
         'forms': forms,
         'clientCalls': client_calls,

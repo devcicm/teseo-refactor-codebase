@@ -86,7 +86,7 @@ def validate_graph(graph: dict, *, known_services: set[str] | None = None) -> di
         covers = item.get('covers')
         workflows = item.get('workflowIds', [])
 
-        if domain not in DOMAINS:
+        if not isinstance(domain, str) or domain not in DOMAINS:
             problems.append(f'{tid}:INVALID_OR_MISSING_DOMAIN:{domain}')
         if not _non_empty_str(component):
             problems.append(f'{tid}:ORPHAN_TEST_MISSING_COMPONENT')
@@ -107,7 +107,7 @@ def validate_graph(graph: dict, *, known_services: set[str] | None = None) -> di
             problems.append(f'{tid}:BAD_WORKFLOW_IDS')
             workflows = []
 
-        if domain in DOMAINS:
+        if isinstance(domain, str) and domain in DOMAINS:
             by_domain[domain] = by_domain.get(domain, 0) + 1
         if _non_empty_str(service_id):
             by_service[service_id] = by_service.get(service_id, 0) + 1
