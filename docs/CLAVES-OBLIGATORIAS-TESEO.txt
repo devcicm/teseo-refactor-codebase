@@ -1,0 +1,131 @@
+================================================================================
+TESEO — CLAVES OBLIGATORIAS DE ENFOQUE Y CUMPLIMIENTO (SI O SI)
+================================================================================
+Fecha: 2026-12-05
+Alcance: Enfoque rector no negociable para auditoria, refactorizacion y
+verificacion en proyectos gestionados con el protocolo Teseo (v2.5.1-rc.1).
+
+Las siguientes palabras clave definen criterios obligatorios que SI O SI deben
+cumplirse y verificarse en cada intervencion. Si alguna clave no se cumple, el
+paso o lote queda BLOCKED o UNVERIFIED (nunca VERIFIED).
+
+--------------------------------------------------------------------------------
+1. CLAVE: DISPOSE (Liberacion determinista de recursos y cero fugas)
+--------------------------------------------------------------------------------
+- Todo recurso adquirido (archivos, file descriptors, locks flock, conexiones
+  SQLite/BD, sockets HTTP, procesos hijos, navegadores headless, listeners de
+  eventos, timers, directorios temporales y worktrees de prueba) DEBE liberarse
+  de forma determinista (try/finally, with/context manager, IDisposable/using,
+  close()/shutdown()).
+- Prohibido dejar procesos zombis, archivos temporales huerfanos o fallos de
+  limpieza silenciados (nada de ignore_errors=True sin comprobar residuos).
+- Regla de no-regresion: Q(T(P)) en memoria, handles y recursos nunca puede ser
+  peor que Q(P).
+
+--------------------------------------------------------------------------------
+2. CLAVE: BIG_O (Complejidad algoritmica y control de crecimiento incremental)
+--------------------------------------------------------------------------------
+- Auditar y evitar crecimiento cuadratico o exponencial accidental al escalar
+  archivos, rutas, ramas, eventos o registros:
+  * Prohibido list.pop(0) o list.sort() dentro de bucles -> usar deque o heapq.
+  * Prohibido cruces anidados O(N*M) sobre listas de rutas, formularios o
+    piezas -> pre-indexar con dict/set para bajar a O(N + M).
+  * Prohibido backtracking exponencial en globs/regex -> memoizacion y topes
+    explicitos (MAX_FILES, MAX_FILE_BYTES, MAX_TRACES, MAX_BODY_BYTES).
+- Toda optimizacion de complejidad debe preservar la semantica observable
+  (orden, errores, limites y concurrencia).
+
+--------------------------------------------------------------------------------
+3. CLAVE: ACOTAMIENTO (Alcance estricto, grafo de pruebas y presupuesto)
+--------------------------------------------------------------------------------
+- Acotamiento de codigo: modificar exclusivamente las rutas autorizadas en el
+  contrato (path_policy.py) en pasos atomicos y reversibles.
+- Acotamiento de pruebas por grafo (scripts/test_map.py, teseo-test-graph-v1):
+  * Prohibido construir y ejecutar toda la suite a ciegas en cada iteracion.
+  * Cada prueba pertenece a un dominio (frontend, backend, service, e2e),
+    componente, serviceId y conjunto de archivos cubiertos (covers[]).
+  * Seleccionar unicamente las pruebas correlacionadas al cambio (select por
+    --domain, --component, --service o --changed-files). Si un archivo tocado
+    no tiene prueba mapeada, reportar UNCOVERED_CHANGED_FILES (nunca verde).
+  * La bateria completa corre al cerrar el lote o cuando el titular lo pida.
+- Acotamiento de contexto y salida: rehidratar con teseo_state.py brief
+  --max-bytes y mantener salidas de consola filtradas y acotadas.
+
+--------------------------------------------------------------------------------
+4. CLAVE: PARIDAD_DE_CONTRATOS (Sigue siendo el mismo barco de Teseo)
+--------------------------------------------------------------------------------
+- Los contratos de servicio (API, logica de negocio, facturacion, auth, cloud,
+  almacenamiento, mensajeria) son el oraculo de punto a punto al compilar y
+  arrancar tras el refactor: demuestran que el comportamiento se conserva.
+- Paridad estricta FE <-> BE en formularios, requestSchema, responseSchema y
+  tipado JSON (boolean != integer, float != integer), reconciliada contra el
+  codigo fuente real (contract_extract.py, contract_check.py, workflow_check.py).
+- Nunca aceptar HTTP 200 sin contenido real ("200 porque si") ni equivalencia
+  sobre diff vacio. Usar verify_invariants.py --strict-critical.
+- Respetar contratos implicitos en tests (!important, className exacto) y no
+  tratar sustituciones de tokens CSS redefinidos por temas como refactor puro.
+
+--------------------------------------------------------------------------------
+5. CLAVE: AISLAMIENTO (Entorno seguro, custodia y estado duradero)
+--------------------------------------------------------------------------------
+- Repositorio limpio antes de iniciar (git_guard.py --require-clean).
+- Auditoria pasiva de entorno y BD (environment_probe.py --check-safe-env):
+  jamás operar contra produccion ni filtrar secretos/credenciales.
+- Todo servicio external o category="cloud" exige isolationPolicy obligatoria
+  (mock/sandbox/stub/local-emulator) y bloquea llamadas vivas sin permiso.
+- Estado del run (traza, inventario, RUN-STATE) en ruta duradera (nunca %TEMP%
+  ni /mnt/c en WSL); snapshot/diff/restore de SQLite local en modo solo lectura
+  (state_snapshot.py).
+
+--------------------------------------------------------------------------------
+6. CLAVE: EVIDENCIA_Y_PERMISO (Trazabilidad verificable y cero suposiciones)
+--------------------------------------------------------------------------------
+- Navegacion agentica real (browser-use / Playwright) con captura obligatoria
+  de errores de consola, pageerror y red >= 400, huellas de referencia
+  separadas de las observadas y firma SHA-256 (browser_capture.py).
+- Compuerta RESOURCE_MISSING_ASK_PERMISSION: si falta cualquier herramienta,
+  driver o configuracion, detener y pedir autorizacion explicita al dueno;
+  prohibido auto-instalar en silencio o fingir VERIFIED.
+- Manifiesto obligatorio de archivos obsoletos (UNUSED) con los 5 campos y
+  veredicto de evaluador externo corroborado por SHA-256 (--evaluator-dir).
+- Alineacion operativa del ciclo de vida (Fases 0A-5) con ISO/IEC 25010
+  (sdlc_audit.py, sin afirmar certificacion ISO acreditada).
+
+--------------------------------------------------------------------------------
+7. CLAVE: MODELO_MATEMATICO_DE_CONJUNTOS_GRAFOS_Y_REFERENCIAS
+--------------------------------------------------------------------------------
+El sistema completo se modela con simplicidad matematica como conjuntos
+jerarquicos (diagramas de Venn) + un grafo dirigido G = (V, E), para que la IA
+y el equipo sepan SIEMPRE donde esta cada pieza, a quien le pertenece, donde se
+puede consultar/modificar (CRUD) y que referencias/imports se ven afectados:
+
+A) Identificadores unicos y hash corto de direccionamiento (bajo contexto):
+   - Cada nodo v in V lleva un ID jerarquico <tipo>:<dominio>:<nombre> y un
+     hash/numero corto estable (p. ej. ref#01..ref#05 o sha256[:8]) que apunta
+     a su ubicacion exacta (archivo:linea) y operaciones autorizadas (CRUD).
+   - La IA trabaja por referencia de IDs sin cargar archivos completos en el
+     contexto: cuando necesita leer o editar, resuelve el ID al archivo exacto.
+
+B) Pertenencia de conjuntos (Venn: A -> B -> C):
+   - Dominios mayores: dom:frontend, dom:backend, dom:services
+   - Subconjuntos: svc:billing subset dom:backend
+   - Elementos: ep:billing:post-charges in svc:billing subset dom:backend
+
+C) Cinco aristas tipadas (relaciones u --r--> v):
+   1. OWNS       : jerarquia de conjuntos (arbol aciclico; cada nodo tiene
+                   exactamente un dueno, cero huerfanos).
+   2. IMPORTS    : dependencias de codigo y referencias entre modulos
+                   (ref#01..ref#05, imports Python/JS/TS, impact_graph.py).
+   3. CONSUMES   : relacion productor <-> consumidor (FE/cliente -> endpoint).
+   4. EXECUTES   : cadena de ejecucion y persistencia (endpoint -> controlador
+                   -> servicio/BD).
+   5. TESTS      : correlacion exacta de pruebas (test_map.py).
+
+D) Cuatro invariantes matematicas (si falla una -> BLOCKED):
+   1. Dueno unico: todo nodo (salvo el dominio raiz) tiene exactamente 1 OWNS.
+   2. Cero aristas colgantes: toda arista (u, r, v) exige u in V y v in V.
+   3. Jerarquia aciclica: OWNS nunca forma ciclos.
+   4. Acotamiento exacto: al tocar un nodo x, el impacto y las pruebas se
+      derivan recorriendo exclusivamente IMPORTS + CONSUMES + EXECUTES + TESTS
+      alcanzables desde x (nunca correr toda la suite a ciegas).
+================================================================================
