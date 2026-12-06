@@ -505,6 +505,16 @@
       ]
     },
     {
+      "id": "FIELD_AND_GRAPH_CORRELATION",
+      "status": "TESTED_SCOPE",
+      "claim": "Validador y rastreador correlation_graph.py (teseo-correlation-graph-v1) en O(V+E+F): valida las 4 invariantes del grafo (cero aristas colgantes, dueno unico OWNS, jerarquia aciclica y acotamiento de impacto BFS) y la correlacion cruzada de campos FE/API/Modelo/BD (paridad de tipos, transformacion explicita, campos requeridos mapeados, conectividad en grafo y linaje upstream/downstream)",
+      "evidence": [
+        "scripts/correlation_graph.py",
+        "references/claves-obligatorias.md",
+        "tests/test_v25_correlation.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",

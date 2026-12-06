@@ -134,6 +134,13 @@ D) Cuatro invariantes matematicas (si falla una -> BLOCKED):
       derivan recorriendo exclusivamente IMPORTS + CONSUMES + EXECUTES + TESTS
       alcanzables desde x (nunca correr toda la suite a ciegas).
 
+E) Correlacion de campos y grafos (scripts/correlation_graph.py):
+   - Valida en O(V + E + F) las 4 invariantes del grafo + fieldMappings[]
+     entre capas (FE -> API -> Modelo -> BD): existencia de nodos/campos,
+     paridad de tipos (salvo transform explicito), cobertura de requiredFields
+     y conectividad dirigida en el grafo, con consulta de impacto (impact) y
+     linaje de campo upstream/downstream (trace-field).
+
 --------------------------------------------------------------------------------
 8. CLAVE: ACID_SAGA_Y_SANIDAD (Atomicidad, compensacion y filtro de datos)
 --------------------------------------------------------------------------------

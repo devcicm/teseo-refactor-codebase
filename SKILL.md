@@ -469,8 +469,9 @@ contexto en proyectos grandes, `scripts/teseo_state.py` soporta cortes de
 referencia (`checkpoint`) y memoria modular por dominio (`memory-add` /
 `memory-read --max-bytes`). Las 8 claves obligatorias de cumplimiento
 (`DISPOSE`, `BIG_O`, `ACOTAMIENTO`, `PARIDAD_DE_CONTRATOS`, `AISLAMIENTO`,
-`EVIDENCIA_Y_PERMISO`, modelo matemático de conjuntos/grafos y
-`ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`) están canonizadas en
+`EVIDENCIA_Y_PERMISO`, modelo matemático de conjuntos/grafos con correlación de
+campos y grafos en `scripts/correlation_graph.py`, y `ACID_SAGA_Y_SANIDAD` con
+`scripts/saga_runner.py`) están canonizadas en
 `references/claves-obligatorias.md`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT

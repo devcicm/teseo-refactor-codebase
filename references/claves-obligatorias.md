@@ -76,6 +76,9 @@ El sistema completo se modela como conjuntos jerarquicos (Venn) + un grafo dirig
   2. Cero aristas colgantes (`u in V` y `v in V`).
   3. Jerarquia aciclica (`OWNS` sin ciclos).
   4. Acotamiento exacto: al tocar un nodo `x`, el impacto y las pruebas se derivan recorriendo exclusivamente `IMPORTS + CONSUMES + EXECUTES + TESTS` alcanzables desde `x`.
+- **E) Correlacion de campos y grafos (`scripts/correlation_graph.py`, `teseo-correlation-graph-v1`):**
+  - Valida en `O(V + E + F)` las 4 invariantes del grafo junto con los mapeos de campos `fieldMappings[]` entre capas (FE -> API -> Modelo -> BD): existencia de nodos y campos, paridad estricta de tipos (salvo `transform` explicito), cobertura de `requiredFields[]` y conectividad dirigida en el grafo (`CONSUMES`/`EXECUTES`/`IMPORTS`).
+  - Permite consultar impacto acotado (`impact --node`) y linaje de campo upstream/downstream (`trace-field --node --field`).
 
 ---
 
