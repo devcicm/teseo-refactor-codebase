@@ -178,4 +178,16 @@ E) Correlacion de campos y grafos (scripts/correlation_graph.py):
   INCIDENT clasificado contra references/cataloga-problemas.json (causa raiz,
   solucion, estado OPEN/MITIGATED/CLOSED) y todo archivo obsoleto en UNUSED
   con sus 5 campos obligatorios.
+
+--------------------------------------------------------------------------------
+10. CLAVE: REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO
+--------------------------------------------------------------------------------
+- Auditoria obligatoria de refutacion y sinergia post-refactor: al cerrar un
+  bloque o cambio arquitectonico, lanzar un agente independiente en solo lectura
+  para refutar lo implementado y detectar fricciones o falta de sinergia entre
+  modulos, contratos, reglas y documentacion ("esta idea no encaja con aquella").
+- Protocolo de traspaso entre proyectos (buenas practicas de equipo): entorno
+  y dependencias aislados (lockfiles, cero rutas hardcodeadas de escritorio),
+  registro de decisiones (ADR/bitacora), sincronizacion doc <-> codigo en el
+  mismo lote y comandos de arranque/smoke test reproducibles en checkout limpio.
 ================================================================================

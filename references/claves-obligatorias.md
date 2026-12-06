@@ -2,7 +2,7 @@
 
 Alcance: Enfoque rector no negociable para auditoria, refactorizacion y verificacion en proyectos gestionados con el protocolo Teseo (`v2.5`).
 
-Las siguientes 9 claves definen criterios obligatorios que **SI O SI** deben cumplirse y verificarse en cada intervencion. Si alguna clave no se cumple, el paso o lote queda `BLOCKED` o `UNVERIFIED` (nunca `VERIFIED`).
+Las siguientes 10 claves definen criterios obligatorios que **SI O SI** deben cumplirse y verificarse en cada intervencion. Si alguna clave no se cumple, el paso o lote queda `BLOCKED` o `UNVERIFIED` (nunca `VERIFIED`).
 
 ---
 
@@ -99,3 +99,14 @@ El sistema completo se modela como conjuntos jerarquicos (Venn) + un grafo dirig
 - **Cero data oscura (`ZERO_DARK_DATA`):**
   - Ningun error, excepcion, fallo de prueba, alerta de consola/red, dato rechazado o archivo obsoleto puede quedar sin clasificar ni perderse en silencio.
   - Todo fallo se persiste en `TRACE-LEDGER.jsonl` como `INCIDENT` tipificado contra `references/cataloga-problemas.json` (con tipo, severidad, causa raiz, mitigacion/solucion y estado `OPEN`/`MITIGATED`/`CLOSED`), y toda pieza obsoleta queda clasificada en el manifiesto `UNUSED` con sus 5 campos obligatorios (`what`, `purpose`, `usedFor`, `whyObsolete`, `action`).
+
+---
+
+## 10. CLAVE: `REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO` (Coherencia global y transicion entre proyectos)
+- **Auditoria obligatoria de refutacion y sinergia post-refactor:**
+  - Al cerrar un bloque o cambio arquitectonico, lanzar al menos un agente independiente en **modo solo lectura** cuya mision explicita es **refutar** lo implementado y detectar **fricciones o falta de sinergia** entre modulos, contratos, documentacion y arquitectura global ("la idea en esta parte contradice o no encaja con esta otra").
+  - Los hallazgos reproducibles se registran como `INCIDENT`/`FINDING` y deben resolverse o documentarse como limitacion explicita antes de cerrar el lote.
+- **Protocolo de traspaso entre proyectos (buenas practicas de equipo):**
+  - **Aislamiento de entorno y lockfiles:** cada proyecto declara runtime, lockfile/versiones fijas y entorno aislado (sin rutas absolutas hardcodeadas a un escritorio o shim global de otra maquina).
+  - **Registro de decisiones (ADR / bitacora) y cero desfase doc <-> codigo:** toda decision arquitectonica y cambio de contrato/CLI/API actualiza la documentacion canonica en el mismo lote.
+  - **Onboarding reproducible:** comandos de arranque, pruebas acotadas y verificacion de salud (`doctor`/smoke test) verificados desde un checkout limpio.

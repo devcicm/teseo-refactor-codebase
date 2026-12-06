@@ -467,12 +467,13 @@ traza, inventario y el snapshot `RUN-STATE.json` — se valida con
 existentes está en `references/adopcion-y-estado.md`. Para evitar saturación de
 contexto en proyectos grandes, `scripts/teseo_state.py` soporta cortes de
 referencia (`checkpoint`) y memoria modular por dominio (`memory-add` /
-`memory-read --max-bytes`). Las 9 claves obligatorias de cumplimiento
+`memory-read --max-bytes`). Las 10 claves obligatorias de cumplimiento
 (`DISPOSE`, `BIG_O`, `ACOTAMIENTO`, `PARIDAD_DE_CONTRATOS`, `AISLAMIENTO`,
 `EVIDENCIA_Y_PERMISO`, modelo matemático de conjuntos/grafos con aciclicidad y
 correlación de campos en `scripts/correlation_graph.py` e `impact_graph.py`,
-`ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`, y
-`MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA`) están canonizadas en
+`ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`,
+`MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA`, y
+`REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO`) están canonizadas en
 `references/claves-obligatorias.md`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
