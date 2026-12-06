@@ -394,6 +394,55 @@ class HiveHardeningRegressions(unittest.TestCase):
                 ss.diff_snapshot(t / 's2.json', str(zero_db))
             self.assertIn('EMPTY_DB_FILE', str(zctx.exception))
 
+    def test_ans_pilot_field_improvements(self):
+        import subprocess
+        import impact_graph as ig
+        # 1. impact_graph reports SCC import cycles automatically
+        g = ig.Graph.from_edges([['a.py', 'b.py'], ['b.py', 'a.py'], ['b.py', 'c.py']])
+        s = ig.summary(g)
+        self.assertEqual(s['cycles'], [['a.py', 'b.py']])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            wt = t / 'wt'; wt.mkdir()
+            st = t / 'state'; st.mkdir()
+            ts.init_run(st, 'RUN-FIELD', str(wt), 'b' * 40)
+
+            # 2. teseo_state event --refs-file works (PowerShell-safe)
+            refs_f = t / 'refs.json'
+            refs_f.write_text(json.dumps({'reason': 'pilot_rehydrate', 'phase': '0A'}), encoding='utf-8')
+            r_ev = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts' / 'teseo_state.py'),
+                 'event', '--state-dir', str(st), '--event', 'REHYDRATE',
+                 '--span-id', 'RUN-FIELD', '--role', 'coordinator', '--refs-file', str(refs_f)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
+
+            # 3. Domain checkpoint surfaces in global brief (without --domain)
+            ts.checkpoint_trace(st, max_chain_events=1, domain='governance', summary='pilot cut')
+            br_global = ts.context_brief(st, max_bytes=4096)
+            self.assertIsNotNone(br_global['memory_refs']['latestCheckpoint'])
+            self.assertEqual(br_global['memory_refs']['latestCheckpoint']['domain'], 'governance')
+
+            # 4. process_trace.py --state-dir auto-resolves trace/inventory/run-state
+            r_pt = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts' / 'process_trace.py'), '--state-dir', str(st)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_pt.returncode, 0, r_pt.stdout + r_pt.stderr)
+            self.assertEqual(json.loads(r_pt.stdout)['status'], 'VERIFIED')
+
+            # 5. init-run --status enforces valid choices in CLI
+            r_bad = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts' / 'teseo_state.py'),
+                 'init-run', '--state-dir', str(t / 's2'), '--run-id', 'R', '--worktree', str(wt),
+                 '--baseline', 'a' * 40, '--status', 'ACTIVE'],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn('invalid choice', r_bad.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

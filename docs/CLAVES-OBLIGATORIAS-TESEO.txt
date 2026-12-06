@@ -126,13 +126,16 @@ C) Cinco aristas tipadas (relaciones u --r--> v):
                    -> servicio/BD).
    5. TESTS      : correlacion exacta de pruebas (test_map.py).
 
-D) Cuatro invariantes matematicas (si falla una -> BLOCKED):
+D) Cuatro invariantes matematicas y aciclicidad estricta (si falla una -> BLOCKED):
    1. Dueno unico: todo nodo (salvo el dominio raiz) tiene exactamente 1 OWNS.
    2. Cero aristas colgantes: toda arista (u, r, v) exige u in V y v in V.
-   3. Jerarquia aciclica: OWNS nunca forma ciclos.
-   4. Acotamiento exacto: al tocar un nodo x, el impacto y las pruebas se
-      derivan recorriendo exclusivamente IMPORTS + CONSUMES + EXECUTES + TESTS
-      alcanzables desde x (nunca correr toda la suite a ciegas).
+   3. Cero dependencias circulares (regla activa durante el refactor):
+      OWNS, IMPORTS, CONSUMES, EXECUTES y fieldMappings deben ser DAGs libres
+      de ciclos y auto-bucles; auditar siempre con impact_graph.py (cycles)
+      y correlation_graph.py.
+   4. Acotamiento exacto: al tocar un nodo x, el impacto dirigido y las
+      pruebas se derivan recorriendo exclusivamente las relaciones alcanzables
+      desde x (nunca correr toda la suite a ciegas).
 
 E) Correlacion de campos y grafos (scripts/correlation_graph.py):
    - Valida en O(V + E + F) las 4 invariantes del grafo + fieldMappings[]

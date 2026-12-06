@@ -71,11 +71,11 @@ El sistema completo se modela como conjuntos jerarquicos (Venn) + un grafo dirig
   3. `CONSUMES`: relacion productor <-> consumidor (FE/cliente -> endpoint).
   4. `EXECUTES`: cadena de ejecucion y persistencia (endpoint -> controlador -> servicio/BD).
   5. `TESTS`: correlacion exacta de pruebas (`scripts/test_map.py`).
-- **D) Cuatro invariantes matematicas (si falla una -> `BLOCKED`):**
+- **D) Cuatro invariantes matematicas y aciclicidad estricta (si falla una -> `BLOCKED`):**
   1. Dueno unico (salvo dominio raiz, exactamente 1 `OWNS`).
   2. Cero aristas colgantes (`u in V` y `v in V`).
-  3. Jerarquia aciclica (`OWNS` sin ciclos).
-  4. Acotamiento exacto: al tocar un nodo `x`, el impacto y las pruebas se derivan recorriendo exclusivamente `IMPORTS + CONSUMES + EXECUTES + TESTS` alcanzables desde `x`.
+  3. **Cero dependencias circulares (aciclicidad estricta durante todo refactor):** `OWNS`, `IMPORTS`, `CONSUMES`, `EXECUTES` y `fieldMappings` deben formar DAGs sin ciclos ni auto-bucles. Antes y despues de refactorizar, verificar siempre `scripts/impact_graph.py` (campo `cycles`, SCC Tarjan) y `scripts/correlation_graph.py`.
+  4. Acotamiento exacto: al tocar un nodo `x`, el impacto dirigido y las pruebas se derivan recorriendo exclusivamente las relaciones alcanzables desde `x`.
 - **E) Correlacion de campos y grafos (`scripts/correlation_graph.py`, `teseo-correlation-graph-v1`):**
   - Valida en `O(V + E + F)` las 4 invariantes del grafo junto con los mapeos de campos `fieldMappings[]` entre capas (FE -> API -> Modelo -> BD): existencia de nodos y campos, paridad estricta de tipos (salvo `transform` explicito), cobertura de `requiredFields[]` y conectividad dirigida en el grafo (`CONSUMES`/`EXECUTES`/`IMPORTS`).
   - Permite consultar impacto acotado (`impact --node`) y linaje de campo upstream/downstream (`trace-field --node --field`).

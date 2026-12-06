@@ -977,27 +977,44 @@ def _collect_memory_refs(state: Path, domain: str | None = None) -> dict | None:
             continue
         if DOMAIN_RE.fullmatch(child.name):
             domains.append(child.name)
-    cp_dir = (
-        _safe_subdir(mem_root, norm_domain, 'checkpoints', create=False)
-        if norm_domain else _safe_subdir(mem_root, 'checkpoints', create=False)
-    )
-    cp_path = cp_dir / 'LATEST.json'
-    if is_link_or_junction(cp_path):
-        raise StateError('MEMORY_CHECKPOINT_SYMLINK')
-    latest_cp = None
-    if cp_path.is_file():
+    def _load_cp(path: Path) -> tuple[str, dict] | None:
+        if is_link_or_junction(path):
+            raise StateError('MEMORY_CHECKPOINT_SYMLINK')
+        if not path.is_file():
+            return None
         try:
-            cp_doc = json.loads(cp_path.read_text(encoding='utf-8'))
+            cp_doc = json.loads(path.read_text(encoding='utf-8'))
             if isinstance(cp_doc, dict):
                 af = cp_doc.get('affectedFiles')
-                latest_cp = {
+                return (str(cp_doc.get('createdAt', '')), {
                     'checkpointId': cp_doc.get('checkpointId'),
                     'cutIndex': cp_doc.get('cutIndex'),
                     'cutHash': cp_doc.get('cutHash'),
+                    'domain': cp_doc.get('domain'),
                     'affectedFiles': af[:10] if isinstance(af, list) else [],
-                }
+                })
         except (ValueError, OSError):
-            latest_cp = None
+            return None
+        return None
+
+    latest_cp = None
+    if norm_domain:
+        cp_dir = _safe_subdir(mem_root, norm_domain, 'checkpoints', create=False)
+        loaded = _load_cp(cp_dir / 'LATEST.json')
+        if loaded:
+            latest_cp = loaded[1]
+    else:
+        candidates: list[tuple[str, dict]] = []
+        root_cp = _load_cp(_safe_subdir(mem_root, 'checkpoints', create=False) / 'LATEST.json')
+        if root_cp:
+            candidates.append(root_cp)
+        for dom in domains:
+            dom_cp = _load_cp(_safe_subdir(mem_root, dom, 'checkpoints', create=False) / 'LATEST.json')
+            if dom_cp:
+                candidates.append(dom_cp)
+        if candidates:
+            candidates.sort(key=lambda item: item[0])
+            latest_cp = candidates[-1][1]
     return {
         'domains': domains,
         'selectedDomain': norm_domain,
@@ -1217,6 +1234,15 @@ def _parse_json_arg(raw: str | None, expected_type: type, label: str):
     return parsed
 
 
+def _load_json_file_arg(path: Path | None, expected_type: type, label: str):
+    if path is None:
+        return None
+    p = Path(path)
+    if is_link_or_junction(p) or not p.is_file():
+        raise StateError(f'INVALID_FILE_{label}')
+    return _parse_json_arg(p.read_text(encoding='utf-8-sig'), expected_type, label)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -1229,7 +1255,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument('--phase', default='0G')
     p_init.add_argument('--mode', default='brownfield', choices=sorted(MODES))
     p_init.add_argument('--last-verified')
-    p_init.add_argument('--status', default='PLANNING')
+    p_init.add_argument('--status', default='PLANNING', choices=sorted(pt.RUN_STATE_TRANSITIONS))
 
     p_ev = sub.add_parser('event', help='append one validated, hash-chained event to TRACE-LEDGER.jsonl')
     p_ev.add_argument('--state-dir', required=True, type=Path)
@@ -1239,7 +1265,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument('--span')
     p_ev.add_argument('--parent')
     p_ev.add_argument('--refs-json')
+    p_ev.add_argument('--refs-file', type=Path, help='UTF-8 JSON file for refs (PowerShell-safe alternative to --refs-json)')
     p_ev.add_argument('--metrics-json')
+    p_ev.add_argument('--metrics-file', type=Path, help='UTF-8 JSON file for metrics (PowerShell-safe alternative to --metrics-json)')
     p_ev.add_argument('--evidence', action='append')
     p_ev.add_argument('--catalog', type=Path)
 
@@ -1270,7 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
     p_st = sub.add_parser('update-state', help='validate and atomically update RUN-STATE.json')
     p_st.add_argument('--state-dir', required=True, type=Path)
     p_st.add_argument('--phase', required=True)
-    p_st.add_argument('--status', required=True)
+    p_st.add_argument('--status', required=True, choices=sorted(pt.RUN_STATE_TRANSITIONS))
     p_st.add_argument('--last-verified')
     p_st.add_argument('--pending-json')
     p_st.add_argument('--verdict')
@@ -1322,11 +1350,23 @@ def main(argv: list[str] | None = None) -> int:
                            phase=a.phase, mode=a.mode,
                            last_verified=a.last_verified, status=a.status)
         elif a.cmd == 'event':
+            if a.refs_json is not None and a.refs_file is not None:
+                raise StateError('CONFLICTING_REFS_ARGS')
+            if a.metrics_json is not None and a.metrics_file is not None:
+                raise StateError('CONFLICTING_METRICS_ARGS')
+            refs_val = (
+                _load_json_file_arg(a.refs_file, dict, 'REFS')
+                if a.refs_file is not None else _parse_json_arg(a.refs_json, dict, 'REFS')
+            )
+            metrics_val = (
+                _load_json_file_arg(a.metrics_file, dict, 'METRICS')
+                if a.metrics_file is not None else _parse_json_arg(a.metrics_json, dict, 'METRICS')
+            )
             res = record_event(
                 a.state_dir, a.event, a.span_id, a.role,
                 span=a.span, parent=a.parent,
-                refs=_parse_json_arg(a.refs_json, dict, 'REFS'),
-                metrics=_parse_json_arg(a.metrics_json, dict, 'METRICS'),
+                refs=refs_val,
+                metrics=metrics_val,
                 evidence=a.evidence, catalog_path=a.catalog,
             )
         elif a.cmd == 'record-verdict':

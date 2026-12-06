@@ -857,6 +857,56 @@ class Graph:
             hit |= self.reached_by.get(importer, set())
         return sorted(hit)
 
+    def cycles(self):
+        """Return sorted circular import strongly connected components (Tarjan, iterative O(V+E))."""
+        index_counter = 0
+        index = {}
+        lowlink = {}
+        on_stack = set()
+        stack = []
+        sccs = []
+        nodes = sorted(self.files)
+        for start in nodes:
+            if start in index:
+                continue
+            call_stack = [(start, iter(sorted(self.edges.get(start, ()))))]
+            index[start] = lowlink[start] = index_counter
+            index_counter += 1
+            stack.append(start)
+            on_stack.add(start)
+            while call_stack:
+                v, it = call_stack[-1]
+                try:
+                    w = next(it)
+                    if w not in self.files:
+                        continue
+                    if w not in index:
+                        index[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        stack.append(w)
+                        on_stack.add(w)
+                        call_stack.append((w, iter(sorted(self.edges.get(w, ())))))
+                    elif w in on_stack:
+                        if index[w] < lowlink[v]:
+                            lowlink[v] = index[w]
+                except StopIteration:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[v] < lowlink[parent]:
+                            lowlink[parent] = lowlink[v]
+                    if lowlink[v] == index[v]:
+                        comp = []
+                        while True:
+                            w = stack.pop()
+                            on_stack.remove(w)
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) > 1 or (len(comp) == 1 and comp[0] in self.edges.get(comp[0], ())):
+                            sccs.append(sorted(comp))
+        return sorted(sccs)
+
 
 def unresolved_internals(before, after):
     """(broken, new): project imports at the tip that do not resolve.
@@ -917,6 +967,7 @@ def summary(graph, threshold=KERNEL_THRESHOLD, limitations=LIMITATIONS):
             'resolution': graph.resolution, 'blind_spots': graph.blind_spots,
             'entrypoints': [{'file': f, 'reaches': len(graph.parents[f])} for f in graph.entries],
             'unimported': graph.unimported,
+            'cycles': graph.cycles(),
             'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
                        for f, ratio in graph.kernel(threshold).items()],
             'limitations': limitations}

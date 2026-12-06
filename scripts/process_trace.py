@@ -782,6 +782,7 @@ def validate_run_state(state, inventory_rows=None, trace_rows=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--state-dir', type=Path, help='durable state directory (auto-resolves TRACE-LEDGER, INVENTARIO-PIEZAS, RUN-STATE and optional ledger.jsonl)')
     ap.add_argument('--trace', help='TRACE-LEDGER.jsonl: the process trace of the run')
     ap.add_argument('--inventory', help='INVENTARIO-PIEZAS.jsonl: every piece with state and location')
     ap.add_argument('--ledger', help='mutation ledger of the run, to cross-check ledger line locations')
@@ -790,8 +791,21 @@ def main():
     ap.add_argument('--run-state', help='RUN-STATE.json: the where-am-I snapshot, cross-checked with --inventory and --trace')
     ap.add_argument('--evaluator-dir', help='external read-only evaluator directory to corroborate EVAL_VERDICT file hashes')
     a = ap.parse_args()
+    if a.state_dir is not None:
+        sd = Path(a.state_dir)
+        if is_link_or_junction(sd) or not sd.is_dir():
+            print(json.dumps({'status': 'BLOCKED', 'reason': 'INVALID_STATE_DIR'}))
+            return 2
+        if not a.trace and (sd / 'TRACE-LEDGER.jsonl').is_file():
+            a.trace = str(sd / 'TRACE-LEDGER.jsonl')
+        if not a.inventory and (sd / 'INVENTARIO-PIEZAS.jsonl').is_file():
+            a.inventory = str(sd / 'INVENTARIO-PIEZAS.jsonl')
+        if not a.run_state and (sd / 'RUN-STATE.json').is_file():
+            a.run_state = str(sd / 'RUN-STATE.json')
+        if not a.ledger and (sd / 'ledger.jsonl').is_file():
+            a.ledger = str(sd / 'ledger.jsonl')
     if not a.trace and not a.inventory and not a.run_state:
-        ap.error('specify --trace and/or --inventory and/or --run-state')
+        ap.error('specify --state-dir, --trace, --inventory and/or --run-state')
     try:
         result = {}
         statuses = []
