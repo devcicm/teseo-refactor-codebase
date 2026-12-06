@@ -396,6 +396,12 @@ def validate_trace(rows, catalog=None, evaluator_dir=None, root=None, trace_path
             gate_name = refs.get('gate') if isinstance(refs, dict) else None
             if not isinstance(gate_name, str) or not gate_name.strip() or refs.get('result') not in ('PASS', 'FAIL', 'BLOCKED'):
                 problems.append(f'{tag}:INCOMPLETE_GATE')
+            elif refs.get('result') == 'PASS':
+                # Prevent recording a 0-byte log SHA-256 (e3b0c442...) as a valid PASS gate.
+                empty_sha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                ev_list = row.get('evidence', []) if isinstance(row.get('evidence'), list) else []
+                if any(empty_sha in str(item).lower() for item in ev_list) or empty_sha in json.dumps(refs).lower():
+                    problems.append(f'{tag}:EMPTY_LOG_HASH_MARKED_PASS')
         elif event == 'OPER':
             # Every file operation declares, at the moment it happens, what piece it
             # belongs to and where the file lives: no operation without a shelf slot.

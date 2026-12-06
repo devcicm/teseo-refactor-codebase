@@ -137,11 +137,16 @@ def propose_order(branches, core, related, declared):
     Defense in depth: plan() validates before calling, but this is a public API."""
     if not all(isinstance(branch, str) for branch in branches):
         raise Blocked('BRANCHES_MUST_BE_STRINGS')
+    branch_set = set(branches)
+    seen_pairs = set()
     deduped = []
     for first, second in declared:
         if first == second:
             raise Blocked('SELF_DEPENDENCY')
-        if (first, second) not in deduped:
+        if first not in branch_set or second not in branch_set:
+            raise Blocked(f'UNKNOWN_BRANCH_IN_DECLARED:{first}->{second}')
+        if (first, second) not in seen_pairs:
+            seen_pairs.add((first, second))
             deduped.append((first, second))  # a repeated constraint is a typo, not a cycle
     declared = deduped
     waiting_for = {b: set() for b in branches}

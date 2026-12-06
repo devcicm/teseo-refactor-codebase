@@ -6,7 +6,7 @@ executables conocidos y artefactos de dependencia/build. La presencia de un
 artefacto es evidencia candidata, NO prueba de que sea una dimensión activa E(P).
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, platform, re, shutil, sys, urllib.parse
+import argparse, hashlib, json, locale, os, platform, re, shutil, sys, urllib.parse
 from pathlib import Path
 from path_policy import CONFINEMENT, read_confined, Denied
 
@@ -185,6 +185,25 @@ def artifacts(root:Path, limit=500):
                 if len(rows)>=limit: return rows+[{'truncated':True}]
     return sorted(rows,key=lambda x:x.get('path',''))
 
+def _encoding_profile():
+    pref = locale.getpreferredencoding(False) or 'unknown'
+    stdout_enc = getattr(sys.stdout, 'encoding', None) or 'unknown'
+    py_utf8 = os.environ.get('PYTHONUTF8', '')
+    is_win = os.name == 'nt'
+    non_utf8_risk = is_win and ('utf' not in pref.lower() or 'utf' not in stdout_enc.lower()) and py_utf8 != '1'
+    return {
+        'os_name': os.name,
+        'system': platform.system(),
+        'python_default_encoding': sys.getdefaultencoding(),
+        'locale_preferred_encoding': pref,
+        'filesystem_encoding': sys.getfilesystemencoding(),
+        'stdout_encoding': stdout_enc,
+        'pythonutf8_env': py_utf8 or None,
+        'utf8_safe_by_default': not non_utf8_risk,
+        'warnings': (['WINDOWS_NON_UTF8_LOCALE_RISK:use_explicit_utf8_and_utf8_sig_on_read'] if non_utf8_risk else []),
+    }
+
+
 def probe(root:Path):
     root=root.resolve()
     if not root.is_dir():
@@ -195,6 +214,7 @@ def probe(root:Path):
       'probe':'refactor-codebase-environment-v2.5','read_only_intent':True, 'external_commands_executed':0,
       'root':str(root),'cwd':os.getcwd(),
       'platform':{'system':platform.system(),'release':platform.release(),'machine':platform.machine(),'python_for_probe':platform.python_version()},
+      'encoding_and_os': _encoding_profile(),
       'detected_tools':tools,'candidate_artifacts':artifacts(root),
       'env_and_database':env_db,
       'confinement':CONFINEMENT,

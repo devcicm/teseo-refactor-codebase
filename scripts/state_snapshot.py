@@ -15,6 +15,8 @@ import re
 import sqlite3
 import sys
 import urllib.parse
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from path_policy import is_link_or_junction
 
 SNAPSHOT_VERSION = 'teseo-sqlite-snapshot-v1'
 REMOTE_SCHEME_RE = re.compile(r'^(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|mssql|sqlserver|redis|rediss|amqp|amqps|kafka)://', re.I)
@@ -27,10 +29,10 @@ class SnapshotError(ValueError):
 def _reject_remote_target(db_arg: str) -> Path:
     if REMOTE_SCHEME_RE.match(db_arg.strip()):
         raise SnapshotError(f'EXTERNAL_STATE_SNAPSHOT_UNSUPPORTED_REMOTE:{db_arg.split("://", 1)[0]}')
-    p = Path(db_arg).resolve()
-    if p.is_symlink():
+    raw_p = Path(db_arg)
+    if is_link_or_junction(raw_p):
         raise SnapshotError('DB_PATH_IS_SYMLINK')
-    return p
+    return raw_p.resolve()
 
 
 def _sha256_file(path: Path) -> str:
@@ -63,7 +65,11 @@ def _inspect_sqlite(path: Path) -> dict:
             # ORDER BY column positions works for both regular and WITHOUT ROWID tables.
             h = hashlib.sha256()
             for row in cur.execute(f'SELECT * FROM {qname} ORDER BY {order_clause}'):
-                h.update(json.dumps(list(row), ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+                norm_row = [
+                    {'__blob_sha256__': hashlib.sha256(v).hexdigest()} if isinstance(v, (bytes, bytearray, memoryview)) else v
+                    for v in row
+                ]
+                h.update(json.dumps(norm_row, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
                 h.update(b'\n')
             tables[name] = {
                 'ddl': ddl or '',
@@ -75,7 +81,8 @@ def _inspect_sqlite(path: Path) -> dict:
             "AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
         ).fetchall()
         objects = {f'{otype}:{oname}': (osql or '') for otype, oname, osql in obj_rows}
-        return {'tables': tables, 'objects': objects}
+        user_version = cur.execute('PRAGMA user_version').fetchone()[0]
+        return {'tables': tables, 'objects': objects, 'userVersion': user_version}
     finally:
         conn.close()
 
@@ -94,12 +101,14 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         out_db.unlink()
 
     src_conn = sqlite3.connect(_sqlite_ro_uri(src_path), uri=True)
-    dst_conn = sqlite3.connect(str(out_db))
+    dst_conn = None
     try:
+        dst_conn = sqlite3.connect(str(out_db))
         src_conn.backup(dst_conn)
         dst_conn.commit()
     finally:
-        dst_conn.close()
+        if dst_conn is not None:
+            dst_conn.close()
         src_conn.close()
 
     inspected = _inspect_sqlite(out_db)
@@ -112,6 +121,7 @@ def capture_snapshot(db_arg: str, out_db: Path, meta_path: Path) -> dict:
         'snapshotSha256': snap_sha,
         'tables': inspected['tables'],
         'objects': inspected['objects'],
+        'userVersion': inspected['userVersion'],
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return {'status': 'VERIFIED', 'action': 'capture', 'meta': meta}
@@ -149,6 +159,8 @@ def diff_snapshot(meta_path: Path, db_arg: str) -> dict:
             diffs.append(f'OBJECT_ADDED:{key}')
         elif expected_objects[key] != current_objects[key]:
             diffs.append(f'OBJECT_DDL_DRIFT:{key}')
+    if 'userVersion' in meta and meta['userVersion'] != inspected['userVersion']:
+        diffs.append(f'USER_VERSION_DRIFT:before={meta["userVersion"]},after={inspected["userVersion"]}')
     return {
         'status': 'BLOCKED' if diffs else 'VERIFIED',
         'action': 'diff',
@@ -171,12 +183,14 @@ def restore_snapshot(meta_path: Path, db_arg: str) -> dict:
         raise SnapshotError('SNAPSHOT_SHA256_MISMATCH')
 
     src_conn = sqlite3.connect(_sqlite_ro_uri(snap_db), uri=True)
-    dst_conn = sqlite3.connect(str(target))
+    dst_conn = None
     try:
+        dst_conn = sqlite3.connect(str(target))
         src_conn.backup(dst_conn)
         dst_conn.commit()
     finally:
-        dst_conn.close()
+        if dst_conn is not None:
+            dst_conn.close()
         src_conn.close()
 
     verify = diff_snapshot(meta_path, str(target))

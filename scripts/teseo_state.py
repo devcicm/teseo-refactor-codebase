@@ -801,6 +801,18 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
     recent_events = deque(all_recent)
     truncated = omitted['open_pieces'] > 0 or omitted['recent_events'] > 0
 
+    problems_list = (
+        (tr_val['problems'] if tr_val else [])
+        + (inv_val['problems'] if inv_val else [])
+        + rs_val['problems']
+    )[:10]
+    warnings_list = (
+        (tr_val['warnings'] if tr_val else [])
+        + (inv_val['warnings'] if inv_val else [])
+        + rs_val['warnings']
+    )[:10]
+    next_action = run_state.get('nextAction')
+
     def _assemble(used: int, is_trunc: bool) -> dict:
         doc = {
             'status': overall,
@@ -811,7 +823,7 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
                 'status': run_state.get('status'),
                 'baselineCommit': run_state.get('baselineCommit'),
                 'lastVerifiedCommit': run_state.get('lastVerifiedCommit'),
-                'nextAction': run_state.get('nextAction'),
+                'nextAction': next_action,
                 'pendingCount': len(run_state.get('pending', [])),
             },
             'heads': {'traceHead': trace_head, 'ledgerHead': ledger_head, 'ledgerRows': ledger_count},
@@ -825,16 +837,8 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
             'open_pieces': open_pieces,
             'open_incidents': open_incidents,
             'recent_events': list(recent_events),
-            'problems': (
-                (tr_val['problems'] if tr_val else [])
-                + (inv_val['problems'] if inv_val else [])
-                + rs_val['problems']
-            )[:10],
-            'warnings': (
-                (tr_val['warnings'] if tr_val else [])
-                + (inv_val['warnings'] if inv_val else [])
-                + rs_val['warnings']
-            )[:10],
+            'problems': problems_list,
+            'warnings': warnings_list,
             'budget': {
                 'max_bytes': max_bytes,
                 'used_bytes': used,
@@ -848,14 +852,21 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
     def _size(doc: dict) -> int:
         return len(json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
 
-    # Enforce hard byte budget: progressively shed recent_events -> open_pieces -> open_incidents.
+    def _converged(is_trunc: bool) -> tuple[dict, int]:
+        used = 0
+        for _ in range(4):
+            cand = _assemble(used, is_trunc)
+            sz = _size(cand)
+            if sz == used:
+                return cand, sz
+            used = sz
+        return _assemble(used, is_trunc), used
+
+    # Enforce hard byte budget: shed recent_events -> open_pieces -> open_incidents -> warnings/problems/nextAction.
     while True:
-        candidate = _assemble(0, truncated)
-        sz = _size(candidate)
-        final_cand = _assemble(sz, truncated)
-        final_sz = _size(final_cand)
+        final_cand, final_sz = _converged(truncated)
         if final_sz <= max_bytes:
-            return _assemble(final_sz, truncated)
+            return final_cand
         truncated = True
         if recent_events:
             recent_events.popleft()
@@ -866,9 +877,14 @@ def context_brief(state_dir: Path, max_bytes: int = DEFAULT_BRIEF_MAX_BYTES,
         elif open_incidents:
             open_incidents.pop()
             omitted['open_incidents'] += 1
+        elif warnings_list:
+            warnings_list.pop()
+        elif problems_list:
+            problems_list.pop()
+        elif next_action is not None:
+            next_action = None
         else:
-            # Even the minimal skeleton exceeded max_bytes: trim warnings/problems.
-            return _assemble(final_sz, True)
+            return final_cand
 
 
 def _parse_json_arg(raw: str | None, expected_type: type, label: str):

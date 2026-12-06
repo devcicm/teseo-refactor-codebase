@@ -395,6 +395,8 @@ def validate_registry(registry: dict, *, available_env_keys: set[str] | None = N
                     problems.append(f'{wid}.{step_id}:MISSING_CONTROLLER')
                 if skind == 'api' and (not method or not path):
                     problems.append(f'{wid}.{step_id}:API_STEP_MISSING_METHOD_OR_PATH')
+                if 'expectedStatus' in step and step['expectedStatus'] is None and method:
+                    problems.append(f'{wid}.{step_id}:BAD_EXPECTED_STATUS')
                 exp_status = step.get('expectedStatus', 200 if method else None)
                 if exp_status is not None and (isinstance(exp_status, bool) or not isinstance(exp_status, int) or not 100 <= exp_status <= 599):
                     problems.append(f'{wid}.{step_id}:BAD_EXPECTED_STATUS')
@@ -545,7 +547,9 @@ def validate_browser_evidence(workflows_by_id: dict[str, dict], browser_evidence
 
         allowed_patterns = []
         raw_allowed = ev.get('allowedConsolePatterns', [])
-        if isinstance(raw_allowed, list):
+        if not isinstance(raw_allowed, list):
+            local.append('BAD_ALLOWED_CONSOLE_PATTERNS')
+        else:
             for pat in raw_allowed:
                 if isinstance(pat, dict) and _non_empty_str(pat.get('pattern')) and _non_empty_str(pat.get('reason')):
                     p_str = pat['pattern'].strip()
@@ -778,6 +782,12 @@ def replay_live_workflows(registry: dict, base_url: str, *, timeout: int = 10,
     observations: dict[str, dict] = {}
     extracted_summary: dict[str, dict] = {}
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+
     for wid, wf in workflows.items():
         wf_vars: dict[str, str] = {}
         wf_obs: dict[str, dict] = {}
@@ -787,16 +797,21 @@ def replay_live_workflows(registry: dict, base_url: str, *, timeout: int = 10,
                 raise WorkflowError(f'EXTERNAL_SERVICE_LIVE_CALL_REFUSED:{wid}.{step["id"]}:{svc["id"]}')
             if not step['method'] or not step['path']:
                 continue
-            rendered_path = _render_templates(step['path'], wf_vars)
-            rendered_headers = _render_templates(step.get('headers', {}), wf_vars) if isinstance(step.get('headers'), dict) else {}
-            rendered_payload = _render_templates(step['sampleRequest'], wf_vars) if step.get('sampleRequest') is not None else None
+            try:
+                rendered_path = _render_templates(step['path'], wf_vars)
+                rendered_headers = _render_templates(step.get('headers', {}), wf_vars) if isinstance(step.get('headers'), dict) else {}
+                rendered_payload = _render_templates(step['sampleRequest'], wf_vars) if step.get('sampleRequest') is not None else None
+            except WorkflowError as exc:
+                wf_obs[step['id']] = {'status': None, 'contentType': '', 'body': '', 'error': str(exc)}
+                continue
             data_bytes = None
             if rendered_payload is not None:
                 data_bytes = json.dumps(rendered_payload).encode('utf-8')
-                rendered_headers.setdefault('Content-Type', 'application/json')
+                if not any(k.lower() == 'content-type' for k in rendered_headers):
+                    rendered_headers['Content-Type'] = 'application/json'
             req = urllib.request.Request(base + rendered_path, data=data_bytes, headers=rendered_headers, method=step['method'])
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with opener.open(req, timeout=timeout) as resp:
                     raw = resp.read(MAX_BODY_BYTES + 1)
                     body_text = '' if len(raw) > MAX_BODY_BYTES else raw.decode('utf-8', errors='replace')
                     entry = {

@@ -26,6 +26,7 @@ import sys
 SKIP_DIRS = {
     '.git', '.hg', '.svn', 'node_modules', 'vendor', 'dist', 'build', 'target',
     '.venv', 'venv', '__pycache__', '.next', '.cache', '.pytest_cache',
+    'tests', 'test', '__tests__',
 }
 MAX_FILE_BYTES = 500_000
 MAX_FILES = 1000
@@ -35,7 +36,7 @@ JS_ROUTE_RE = re.compile(
     re.I,
 )
 FETCH_RE = re.compile(
-    r'\bfetch\s*\(\s*([\'"`])(/[^\'"`]+)\1(?:\s*,\s*\{[^}]*method\s*:\s*([\'"`])(GET|POST|PUT|PATCH|DELETE)\3)?',
+    r'\bfetch\s*\(\s*([\'"`])(/[^\'"`]+)\1(?:\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?method\s*:\s*([\'"`])(GET|POST|PUT|PATCH|DELETE)\3)?',
     re.I | re.S,
 )
 AXIOS_RE = re.compile(
@@ -316,7 +317,8 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
     for r in ext_routes:
         rp = _normalize_route_path(r['path'])
         ext_exact.add((r['method'], rp))
-        if rp.endswith('/'):
+        # Never treat bare "/" as a catch-all prefix that would mask all missing routes.
+        if len(rp) > 1 and rp.endswith('/'):
             ext_prefixes.setdefault(r['method'], []).append(rp)
 
     forms_by_key: dict[tuple[str, str], list[dict]] = {}
@@ -353,7 +355,7 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
     for r in ext_routes:
         rp = _normalize_route_path(r['path'])
         matched = (r['method'], rp) in decl_exact or (
-            rp.endswith('/') and any(dp.startswith(rp) for dp in decl_by_method.get(r['method'], ()))
+            len(rp) > 1 and rp.endswith('/') and any(dp.startswith(rp) for dp in decl_by_method.get(r['method'], ()))
         )
         if not matched:
             msg = f'CODE_ROUTE_UNDECLARED_IN_CONTRACT:{r["method"]}:{r["path"]}:{r["file"]}:{r["line"]}'

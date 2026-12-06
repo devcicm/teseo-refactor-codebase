@@ -60,7 +60,10 @@ def _apply_normalizer(value, compiled_rules):
     if isinstance(value, str):
         out = value
         for rx, repl in compiled_rules:
-            out = rx.sub(repl, out)
+            try:
+                out = rx.sub(repl, out)
+            except re.error as exc:
+                raise ContractError('INVALID_NORMALIZER_REPLACEMENT') from exc
         return out
     if isinstance(value, list):
         return [_apply_normalizer(v, compiled_rules) for v in value]
@@ -118,7 +121,10 @@ def compare(spec, before, after):
             raise ContractError('INVALID_EPSILON')
         if isinstance(before, bool) or isinstance(after, bool) or not isinstance(before, (int, float)) or not isinstance(after, (int, float)):
             raise ContractError('INVALID_NUMERIC_OBSERVATION')
-        return math.isfinite(before) and math.isfinite(after) and abs(before - after) <= epsilon
+        try:
+            return math.isfinite(before) and math.isfinite(after) and abs(before - after) <= epsilon
+        except OverflowError as exc:
+            raise ContractError('NUMERIC_OVERFLOW') from exc
     if kind == 'resource_non_regression':
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (before, after)):
             raise ContractError('INVALID_RESOURCE_OBSERVATION')

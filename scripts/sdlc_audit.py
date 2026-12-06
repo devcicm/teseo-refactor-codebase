@@ -119,18 +119,24 @@ def audit_sdlc(
     checked_p1 = 0
     if _check_non_empty_file(contract_file):
         checked_p1 += 1
-        c_obj = json.loads(contract_file.read_text(encoding='utf-8'))
-        c_res = contract_check.validate_contract_alignment(c_obj)
-        p1_ev.append(f'service_contract:{c_res["status"]}')
-        if c_res['status'] == 'BLOCKED':
-            p1_prob.extend(c_res['problems'])
+        try:
+            c_obj = json.loads(contract_file.read_text(encoding='utf-8-sig'))
+            c_res = contract_check.validate_contract_alignment(c_obj)
+            p1_ev.append(f'service_contract:{c_res["status"]}')
+            if c_res['status'] == 'BLOCKED':
+                p1_prob.extend(c_res['problems'])
+        except (OSError, ValueError, contract_check.ContractError) as exc:
+            p1_prob.append(f'INVALID_CONTRACT_JSON:{exc}')
     if _check_non_empty_file(workflow_registry):
         checked_p1 += 1
-        w_obj = json.loads(workflow_registry.read_text(encoding='utf-8'))
-        w_res = workflow_check.validate_registry(w_obj)
-        p1_ev.append(f'workflow_registry:{w_res["status"]}')
-        if w_res['status'] == 'BLOCKED':
-            p1_prob.extend(w_res['problems'])
+        try:
+            w_obj = json.loads(workflow_registry.read_text(encoding='utf-8-sig'))
+            w_res = workflow_check.validate_registry(w_obj)
+            p1_ev.append(f'workflow_registry:{w_res["status"]}')
+            if w_res['status'] == 'BLOCKED':
+                p1_prob.extend(w_res['problems'])
+        except (OSError, ValueError, workflow_check.WorkflowError) as exc:
+            p1_prob.append(f'INVALID_WORKFLOW_REGISTRY_JSON:{exc}')
     if checked_p1 == 0:
         p1_status = 'UNVERIFIED'
         p1_prob.append('NO_CONTRACTS_OR_WORKFLOWS_PROVIDED')
@@ -154,7 +160,7 @@ def audit_sdlc(
     trace_p = (state_dir / 'TRACE-LEDGER.jsonl') if state_dir else None
     inv_p = (state_dir / 'INVENTARIO-PIEZAS.jsonl') if state_dir else None
     snap_p = (state_dir / 'RUN-STATE.json') if state_dir else None
-    if _check_non_empty_file(trace_p) and _check_non_empty_file(inv_p) and _check_non_empty_file(snap_p):
+    if _check_non_empty_file(trace_p) and inv_p is not None and inv_p.is_file() and not inv_p.is_symlink() and _check_non_empty_file(snap_p):
         rows, torn = process_trace.read_events(trace_p)
         t_res = process_trace.validate_trace(
             rows,
@@ -163,7 +169,7 @@ def audit_sdlc(
             trace_path=trace_p,
         )
         inv_rows, inv_torn = process_trace.read_events(inv_p)
-        inv_res = process_trace.validate_inventory(inv_rows, root=project_root)
+        inv_res = process_trace.validate_inventory(inv_rows, root=project_root, trace_rows=rows)
         try:
             snap_obj = process_trace.load_run_state(snap_p)
             snap_res = process_trace.validate_run_state(snap_obj, inv_rows, rows)
@@ -187,13 +193,18 @@ def audit_sdlc(
             else 'VERIFIED'
         )
 
-        # Phase 5 checks external evaluator corroboration (actual EVAL_VERDICT) + AS-BUILT
-        has_verdict = any(r.get('event') == 'EVAL_VERDICT' for r in rows)
+        # Phase 5 checks external evaluator corroboration (must have non-BLOCKED verdict) + AS-BUILT
+        verdicts = [
+            str(r.get('refs', {}).get('verdict', '')).upper()
+            for r in rows if r.get('event') == 'EVAL_VERDICT' and isinstance(r.get('refs'), dict)
+        ]
         if evaluator_dir and evaluator_dir.is_dir():
             p5_ev.append(f'evaluator_dir:{evaluator_dir.name}')
-            if not has_verdict:
+            if not verdicts:
                 p5_prob.append('MISSING_CORROBORATED_EVAL_VERDICT')
-            elif any('UNCORROBORATED' in w or 'SELF_DECLARED' in w for w in t_res.get('warnings', [])):
+            elif 'BLOCKED' in verdicts or verdicts[-1] == 'BLOCKED':
+                p5_prob.append('EVAL_VERDICT_IS_BLOCKED')
+            elif t_res.get('evaluator_provenance') == 'SELF_DECLARED_IN_TRACE':
                 p5_prob.append('UNCORROBORATED_EVAL_VERDICT')
         else:
             p5_prob.append('MISSING_EXTERNAL_EVALUATOR_DIR')
@@ -203,7 +214,7 @@ def audit_sdlc(
             p5_prob.append('MISSING_AS_BUILT_ARCHITECTURE')
         if t_res['status'] == 'BLOCKED':
             p5_prob.append('TRACE_NOT_VALID')
-        p5_status = 'BLOCKED' if p5_prob else 'VERIFIED'
+        p5_status = 'BLOCKED' if p5_prob else 'PARTIAL' if p4_status == 'PARTIAL' else 'VERIFIED'
     else:
         p4_prob.append('MISSING_STATE_LEDGER_OR_INVENTORY')
         p4_status = 'BLOCKED'

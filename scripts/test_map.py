@@ -99,6 +99,10 @@ def validate_graph(graph: dict, *, known_services: set[str] | None = None) -> di
         if not isinstance(covers, list) or not covers or any(not _non_empty_str(c) for c in covers):
             problems.append(f'{tid}:TEST_WITHOUT_FILE_CORRELATION')
             covers = []
+        else:
+            for pat in covers:
+                if '\\' in pat or '..' in pat.split('/') or '.git' in {p.lower() for p in pat.split('/')}:
+                    problems.append(f'{tid}:UNSAFE_COVER_PATTERN:{pat}')
         if not isinstance(workflows, list) or any(not _non_empty_str(w) for w in workflows):
             problems.append(f'{tid}:BAD_WORKFLOW_IDS')
             workflows = []
@@ -132,8 +136,15 @@ def validate_graph(graph: dict, *, known_services: set[str] | None = None) -> di
     }
 
 
+def _strip_leading_dot_slash(p: str) -> str:
+    clean = p.replace('\\', '/')
+    while clean.startswith('./'):
+        clean = clean[2:]
+    return clean
+
+
 def _file_matches_patterns(rel_path: str, patterns: list[str]) -> bool:
-    clean = rel_path.replace('\\', '/').lstrip('./')
+    clean = _strip_leading_dot_slash(rel_path)
     for pat in patterns:
         try:
             if matches(clean, pat):
@@ -175,8 +186,8 @@ def select_tests(
     selected: list[dict] = []
     uncovered: list[str] = []
 
-    if changed_files:
-        norm_files = [f.replace('\\', '/').lstrip('./') for f in changed_files if f.strip()]
+    if changed_files is not None:
+        norm_files = [_strip_leading_dot_slash(f) for f in changed_files if f.strip()]
         seen_sel: set[str] = set()
         for cf in norm_files:
             matched_any = False
@@ -187,7 +198,6 @@ def select_tests(
                         seen_sel.add(t['id'])
                         selected.append(t)
             if not matched_any:
-                # Check if another domain/service covered it outside the pruned slice
                 if not any(_file_matches_patterns(cf, t['covers']) for t in tests):
                     uncovered.append(cf)
     else:
@@ -212,7 +222,7 @@ def select_tests(
         'selectedCount': len(selected),
         'totalInGraph': len(tests),
         'selected': selected,
-        'targets': [t['target'] for t in selected],
+        'targets': list(dict.fromkeys(t['target'] for t in selected)),
         'uncoveredFiles': uncovered,
         'warnings': sorted(warnings),
     }
