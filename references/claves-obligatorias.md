@@ -2,12 +2,13 @@
 
 Alcance: Enfoque rector no negociable para auditoria, refactorizacion y verificacion en proyectos gestionados con el protocolo Teseo (`v2.5`).
 
-Las siguientes 8 claves definen criterios obligatorios que **SI O SI** deben cumplirse y verificarse en cada intervencion. Si alguna clave no se cumple, el paso o lote queda `BLOCKED` o `UNVERIFIED` (nunca `VERIFIED`).
+Las siguientes 9 claves definen criterios obligatorios que **SI O SI** deben cumplirse y verificarse en cada intervencion. Si alguna clave no se cumple, el paso o lote queda `BLOCKED` o `UNVERIFIED` (nunca `VERIFIED`).
 
 ---
 
-## 1. CLAVE: `DISPOSE` (Liberacion determinista de recursos y cero fugas)
+## 1. CLAVE: `DISPOSE` (Liberacion determinista de recursos, cierre de BD y cero fugas)
 - Todo recurso adquirido (archivos, file descriptors, locks `flock`, conexiones SQLite/BD, sockets HTTP, procesos hijos, navegadores headless, listeners de eventos, timers, directorios temporales y worktrees de prueba) **DEBE** liberarse de forma determinista (`try/finally`, `with`/context manager, `IDisposable`/`using`, `close()`/`shutdown()`).
+- **Cierre obligatorio de conexiones a BD:** en Python `sqlite3`, `with sqlite3.connect(...) as conn:` solo hace commit/rollback pero **no cierra la conexion**; siempre cerrar explicitamente con `conn.close()` en `finally` (o `contextlib.closing`).
 - Prohibido dejar procesos zombis, archivos temporales huerfanos o fallos de limpieza silenciados (nada de `ignore_errors=True` sin comprobar residuos).
 - Regla de no-regresion: `Q(T(P))` en memoria, handles y recursos nunca puede ser peor que `Q(P)`.
 
@@ -84,7 +85,17 @@ El sistema completo se modela como conjuntos jerarquicos (Venn) + un grafo dirig
 
 ## 8. CLAVE: `ACID_SAGA_Y_SANIDAD` (Atomicidad, compensacion, validacion iterativa y filtro de datos)
 - **ACID y escrituras atomicas:** toda persistencia de artefactos, snapshots o evidencia se escribe a archivo temporal (`.tmp`) + `fsync` + `os.replace()`, con limpieza en fallo para impedir archivos truncados o estados a medias.
-- **Patron SAGA con ciclo de validacion e iteracion (`scripts/saga_runner.py`):**
+- **Patron SAGA con rollback automatico ante fallo parcial (`scripts/saga_runner.py`):**
   - Toda secuencia multipaso declara accion y compensacion por paso (`SagaStep`, `make_sqlite_snapshot_step`).
-  - En `run_validated_saga`, tras ejecutar los pasos se comprueba el resultado con un `validator` determinista. Si falla cualquier paso o la validacion no aprueba (`BLOCKED`/`FAIL`/`PARTIAL`/`UNVERIFIED`), se compensan en orden inverso (`k-1 -> ... -> 1`) todos los pasos previos para restaurar el estado anterior antes de iterar (`on_retry`). Si falla una compensacion -> `BLOCKED` (`COMPENSATION_FAILED`).
-- **Filtro de sanidad entrada -> proceso -> salida:** validar tipos estrictos antes de operar (cero `TypeError` por `dict`/`list` en sets, cero BD de 0 bytes, cero archivos binarios/corruptos reportados como `VERIFIED`) y verificar el encoding UTF del SO (`scripts/environment_probe.py` -> `encoding_and_os`).
+  - **Rollback automatico obligatorio ante fallo parcial:** si un paso muta estado (p. ej. SQLite) y falla antes de concluir, debe restaurar inmediatamente el snapshot previo antes de propagar el error; en `run_validated_saga`, cualquier fallo de paso o rechazo del `validator` compensa en orden inverso (`k-1 -> ... -> 1`) antes de iterar (`on_retry`). Si falla una compensacion -> `BLOCKED` (`COMPENSATION_FAILED`).
+- **Filtro de sanidad entrada -> proceso -> salida:** validar tipos estrictos antes de operar (cero `TypeError` por `dict`/`list` en sets, cero BD de 0 bytes en `capture` y `diff`, cero archivos binarios/corruptos reportados como `VERIFIED`) y verificar el encoding UTF del SO (`scripts/environment_probe.py` -> `encoding_and_os`).
+
+---
+
+## 9. CLAVE: `MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA` (Transiciones deterministas y trazabilidad total)
+- **Maquina de estados explicita y verificable:**
+  - Tanto el ciclo del run (`RUN_STATE_TRANSITIONS`: `PLANNING -> EXECUTING -> PENDING_VERIFICATION -> CLOSED | BLOCKED`) como cada pieza del inventario (`PIECE_TRANSITIONS` por tipo `FINDING`, `SEGMENT`, `STEP`, `BATCH`, `BACKUP`, `WORKTREE`, `ARTIFACT`, `DOC`, `UNUSED`) y los flujos de negocio del proyecto bajo refactor DEBEN tener estados validos, transiciones permitidas y estados terminales/de recuperacion declarados y validados antes de persistir (`scripts/process_trace.py`, `scripts/teseo_state.py`).
+  - Prohibido saltar estados, reciclar un `stepId` en estado `RECOVERED` o promover un `BATCH` en estado `RED` directamente a `VERIFIED`.
+- **Cero data oscura (`ZERO_DARK_DATA`):**
+  - Ningun error, excepcion, fallo de prueba, alerta de consola/red, dato rechazado o archivo obsoleto puede quedar sin clasificar ni perderse en silencio.
+  - Todo fallo se persiste en `TRACE-LEDGER.jsonl` como `INCIDENT` tipificado contra `references/cataloga-problemas.json` (con tipo, severidad, causa raiz, mitigacion/solucion y estado `OPEN`/`MITIGATED`/`CLOSED`), y toda pieza obsoleta queda clasificada en el manifiesto `UNUSED` con sus 5 campos obligatorios (`what`, `purpose`, `usedFor`, `whyObsolete`, `action`).

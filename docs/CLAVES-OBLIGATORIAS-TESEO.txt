@@ -16,7 +16,8 @@ paso o lote queda BLOCKED o UNVERIFIED (nunca VERIFIED).
   SQLite/BD, sockets HTTP, procesos hijos, navegadores headless, listeners de
   eventos, timers, directorios temporales y worktrees de prueba) DEBE liberarse
   de forma determinista (try/finally, with/context manager, IDisposable/using,
-  close()/shutdown()).
+  close()/shutdown()). En Python sqlite3, cerrar siempre explicitamente con
+  conn.close() en finally (with sqlite3.connect no cierra la conexion).
 - Prohibido dejar procesos zombis, archivos temporales huerfanos o fallos de
   limpieza silenciados (nada de ignore_errors=True sin comprobar residuos).
 - Regla de no-regresion: Q(T(P)) en memoria, handles y recursos nunca puede ser
@@ -161,4 +162,20 @@ E) Correlacion de campos y grafos (scripts/correlation_graph.py):
   antes de operar (cero TypeError por dict/list en sets, cero BD de 0 bytes,
   cero archivos binarios/corruptos reportados como VERIFIED) y verificar el
   encoding UTF del SO (environment_probe.py -> encoding_and_os).
+
+--------------------------------------------------------------------------------
+9. CLAVE: MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA
+--------------------------------------------------------------------------------
+- Maquina de estados explicita y verificable: tanto el ciclo del run
+  (RUN_STATE_TRANSITIONS) como el inventario de piezas (PIECE_TRANSITIONS) y
+  los flujos de negocio del proyecto deben declarar estados validos,
+  transiciones permitidas y estados terminales/de recuperacion validados antes
+  de persistir (process_trace.py, teseo_state.py). Prohibido saltar estados,
+  reciclar un stepId RECOVERED o promover un lote RED a VERIFIED.
+- Cero data oscura (ZERO_DARK_DATA): ningun error, fallo de prueba, alerta de
+  consola/red, dato descartado o archivo obsoleto puede quedar sin clasificar
+  ni perderse en silencio. Todo fallo se guarda en TRACE-LEDGER.jsonl como
+  INCIDENT clasificado contra references/cataloga-problemas.json (causa raiz,
+  solucion, estado OPEN/MITIGATED/CLOSED) y todo archivo obsoleto en UNUSED
+  con sus 5 campos obligatorios.
 ================================================================================
