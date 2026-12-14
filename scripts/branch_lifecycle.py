@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import subprocess
 import sys
 from typing import Any
@@ -275,6 +276,166 @@ def _git(repo: Path, git_bin: str, *args: str) -> str:
     return proc.stdout.decode('utf-8', 'replace').strip()
 
 
+def _list_git_worktrees(repo: Path, git_bin: str) -> list[dict[str, Any]]:
+    """Parse `git worktree list --porcelain` into structured worktree records."""
+    raw = _git(repo, git_bin, 'worktree', 'list', '--porcelain')
+    entries: list[dict[str, Any]] = []
+    cur: dict[str, Any] = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            if cur:
+                entries.append(cur)
+                cur = {}
+            continue
+        if line.startswith('worktree '):
+            cur['path'] = str(Path(line[len('worktree '):].strip()).resolve())
+        elif line.startswith('HEAD '):
+            cur['head'] = line[len('HEAD '):].strip()
+        elif line.startswith('branch '):
+            ref = line[len('branch '):].strip()
+            cur['branch'] = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+        elif line == 'detached':
+            cur['detached'] = True
+        elif line.startswith('locked'):
+            cur['locked'] = True
+    if cur:
+        entries.append(cur)
+    return entries
+
+
+def audit_workspace(manifest_path: Path, repo_root: Path) -> dict[str, Any]:
+    """Classify every real Git branch and worktree against the lifecycle manifest (zero dark data)."""
+    doc = _load_manifest(manifest_path)
+    repo = Path(repo_root)
+    if is_link_or_junction(repo) or not repo.is_dir():
+        raise LifecycleError('INVALID_REPO_ROOT')
+    repo = repo.resolve()
+    git_bin = _resolve_git_binary()
+
+    target = doc['targetBranch']
+    reg_branches = {b['branch'] for b in doc['branches'] if isinstance(b, dict) and b.get('branch')}
+    reg_worktrees = {
+        str(Path(b['worktree']).resolve())
+        for b in doc['branches'] if isinstance(b, dict) and b.get('worktree')
+    }
+
+    all_branches = [
+        line.strip()
+        for line in _git(repo, git_bin, 'branch', '--format=%(refname:short)').splitlines()
+        if line.strip()
+    ]
+    unregistered_branches = sorted(
+        b for b in all_branches if b not in reg_branches and b != target and b not in PROTECTED_BRANCHES
+    )
+    missing_registered_branches = sorted(b for b in reg_branches if b not in set(all_branches))
+
+    worktrees = _list_git_worktrees(repo, git_bin)
+    dirty_worktrees: list[dict[str, Any]] = []
+    unregistered_worktrees: list[dict[str, Any]] = []
+    for wt in worktrees:
+        wt_p = Path(wt['path'])
+        is_primary = wt_p == repo
+        is_dirty = bool(_git(wt_p, git_bin, 'status', '--porcelain=v1', '-uall')) if wt_p.is_dir() else False
+        wt['dirty'] = is_dirty
+        wt['registered'] = (wt['path'] in reg_worktrees) or is_primary
+        if is_dirty:
+            dirty_worktrees.append({'path': wt['path'], 'branch': wt.get('branch')})
+        if not wt['registered']:
+            unregistered_worktrees.append({'path': wt['path'], 'branch': wt.get('branch'), 'dirty': is_dirty})
+
+    warnings: list[str] = []
+    if unregistered_branches:
+        warnings.append('UNREGISTERED_BRANCHES:' + ','.join(unregistered_branches))
+    if unregistered_worktrees:
+        warnings.append('UNREGISTERED_WORKTREES:' + str(len(unregistered_worktrees)))
+    if missing_registered_branches:
+        warnings.append('MISSING_REGISTERED_BRANCHES:' + ','.join(missing_registered_branches))
+
+    return {
+        'status': 'BLOCKED' if dirty_worktrees else ('PARTIAL' if warnings else 'VERIFIED'),
+        'cycleId': doc['cycleId'],
+        'targetBranch': target,
+        'registeredBranches': sorted(reg_branches),
+        'unregisteredBranches': unregistered_branches,
+        'missingRegisteredBranches': missing_registered_branches,
+        'worktrees': worktrees,
+        'dirtyWorktrees': dirty_worktrees,
+        'unregisteredWorktrees': unregistered_worktrees,
+        'warnings': warnings,
+    }
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise LifecycleError(f'INVALID_PID:{pid}')
+    if os.name == 'nt':
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return True
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def check_ports_and_pids(
+    *,
+    ports: list[int] | None = None,
+    pids: list[int] | None = None,
+    host: str = '127.0.0.1',
+) -> dict[str, Any]:
+    """Verify loopback ports are free and no zombie PIDs remain alive across worktrees."""
+    if host not in ('127.0.0.1', 'localhost', '::1'):
+        raise LifecycleError(f'NON_LOOPBACK_PORT_CHECK_REFUSED:{host}')
+    problems: list[str] = []
+    occupied_ports: list[int] = []
+    free_ports: list[int] = []
+    alive_pids: list[int] = []
+
+    for port in (ports or []):
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise LifecycleError(f'INVALID_PORT:{port}')
+        family = socket.AF_INET6 if ':' in host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(0.15)
+        try:
+            rc = sock.connect_ex((host, port))
+        finally:
+            sock.close()
+        if rc == 0:
+            occupied_ports.append(port)
+            problems.append(f'ZOMBIE_OR_OCCUPIED_PORT:{host}:{port}')
+        else:
+            free_ports.append(port)
+
+    for pid in (pids or []):
+        if _is_pid_alive(pid):
+            alive_pids.append(pid)
+            problems.append(f'ZOMBIE_PROCESS_ALIVE:{pid}')
+
+    return {
+        'status': 'BLOCKED' if problems else 'VERIFIED',
+        'host': host,
+        'freePorts': free_ports,
+        'occupiedPorts': occupied_ports,
+        'alivePids': alive_pids,
+        'problems': problems,
+    }
+
+
 def execute_promotion(
     manifest_path: Path,
     repo_root: Path,
@@ -284,11 +445,18 @@ def execute_promotion(
     verdict: str = 'VERIFIED',
     delete_branches: bool = True,
     remove_worktrees: bool = True,
+    force_dirty_worktrees: bool = False,
+    check_ports: list[int] | None = None,
 ) -> dict[str, Any]:
     """Execute an owner-authorized promotion into targetBranch, tag lineage, and retire cycle branches."""
     plan = plan_promotion(manifest_path, winner_branch, tag_name=tag_name, verdict=verdict)
     if plan['status'] != 'VERIFIED':
         return plan
+
+    if check_ports:
+        port_res = check_ports_and_pids(ports=check_ports)
+        if port_res['status'] != 'VERIFIED':
+            raise LifecycleError('ZOMBIE_PORT_BLOCK:' + ','.join(port_res['problems']))
 
     repo = Path(repo_root)
     if is_link_or_junction(repo) or not repo.is_dir():
@@ -296,10 +464,27 @@ def execute_promotion(
     repo = repo.resolve()
     git_bin = _resolve_git_binary()
 
-    # Preflight: target repo must be clean
+    # Preflight: target repo and every worktree tied to this cycle must be clean
+    ws_audit = audit_workspace(manifest_path, repo)
     dirty = _git(repo, git_bin, 'status', '--porcelain=v1', '-uall')
     if dirty:
         raise LifecycleError('REPO_NOT_CLEAN_FOR_PROMOTION')
+
+    retire_branch_set = set(plan['retireBranches'])
+    wt_to_remove: list[str] = []
+    seen_wt: set[str] = set()
+    for wt in ws_audit['worktrees']:
+        wt_path = wt['path']
+        if Path(wt_path) == repo:
+            continue
+        if wt_path in {str(Path(p).resolve()) for p in plan['retireWorktrees']} or wt.get('branch') in retire_branch_set:
+            if wt.get('dirty') and not force_dirty_worktrees:
+                raise LifecycleError(f'DIRTY_WORKTREE_REFUSED_REMOVAL:{wt_path}')
+            if wt.get('locked'):
+                raise LifecycleError(f'LOCKED_WORKTREE_REFUSED_REMOVAL:{wt_path}')
+            if wt_path not in seen_wt:
+                seen_wt.add(wt_path)
+                wt_to_remove.append(wt_path)
 
     target = plan['targetBranch']
     tag = plan['tagName']
@@ -313,10 +498,11 @@ def execute_promotion(
 
     removed_worktrees: list[str] = []
     if remove_worktrees:
-        for wt in plan['retireWorktrees']:
-            wt_p = Path(wt)
+        for wt_path in wt_to_remove:
+            wt_p = Path(wt_path)
             if wt_p.exists() and wt_p.resolve() != repo:
-                _git(repo, git_bin, 'worktree', 'remove', '--force', str(wt_p))
+                remove_args = ['worktree', 'remove'] + (['--force'] if force_dirty_worktrees else []) + [str(wt_p)]
+                _git(repo, git_bin, *remove_args)
                 removed_worktrees.append(str(wt_p))
         _git(repo, git_bin, 'worktree', 'prune')
 
@@ -337,6 +523,7 @@ def execute_promotion(
     doc['promotionTag'] = tag
     doc['promotionCommit'] = promo_commit
     doc['lineageSha256'] = plan['lineageSha256']
+    doc['unregisteredBranchesPreserved'] = ws_audit['unregisteredBranches']
     doc['updatedAt'] = _utc_now()
     for b in doc['branches']:
         b['state'] = 'PROMOTED' if b['branch'] == winner_branch else 'RETIRED'
@@ -354,6 +541,7 @@ def execute_promotion(
         'lineageSha256': plan['lineageSha256'],
         'removedWorktrees': removed_worktrees,
         'deletedBranches': deleted_branches,
+        'unregisteredBranchesPreserved': ws_audit['unregisteredBranches'],
     }
 
 
@@ -445,6 +633,15 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument('--tag')
     p_plan.add_argument('--verdict', default='VERIFIED')
 
+    p_aud = sub.add_parser('audit-workspace', help='classify every real Git branch and worktree against the cycle manifest')
+    p_aud.add_argument('--manifest', required=True, type=Path)
+    p_aud.add_argument('--repo', required=True, type=Path)
+
+    p_cp = sub.add_parser('check-ports', help='verify loopback ports are free and no zombie PIDs remain alive')
+    p_cp.add_argument('--port', dest='ports', type=int, action='append', default=[])
+    p_cp.add_argument('--pid', dest='pids', type=int, action='append', default=[])
+    p_cp.add_argument('--host', default='127.0.0.1')
+
     p_exec = sub.add_parser('execute-promote', help='execute owner-authorized merge to target, tag lineage & retire branches')
     p_exec.add_argument('--manifest', required=True, type=Path)
     p_exec.add_argument('--repo', required=True, type=Path)
@@ -453,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
     p_exec.add_argument('--verdict', default='VERIFIED')
     p_exec.add_argument('--keep-branches', action='store_true')
     p_exec.add_argument('--keep-worktrees', action='store_true')
+    p_exec.add_argument('--force-dirty-worktrees', action='store_true')
 
     p_next = sub.add_parser('next-cycle', help='open the next isolated cycle & optional worktree after promotion')
     p_next.add_argument('--previous-manifest', required=True, type=Path)
@@ -475,10 +673,15 @@ def main(argv: list[str] | None = None) -> int:
                                   order=a.order, worktree=a.worktree, state=a.state)
         elif a.cmd == 'plan-promote':
             res = plan_promotion(a.manifest, a.winner, tag_name=a.tag, verdict=a.verdict)
+        elif a.cmd == 'audit-workspace':
+            res = audit_workspace(a.manifest, a.repo)
+        elif a.cmd == 'check-ports':
+            res = check_ports_and_pids(ports=a.ports, pids=a.pids, host=a.host)
         elif a.cmd == 'execute-promote':
             res = execute_promotion(
                 a.manifest, a.repo, a.winner, tag_name=a.tag, verdict=a.verdict,
                 delete_branches=not a.keep_branches, remove_worktrees=not a.keep_worktrees,
+                force_dirty_worktrees=a.force_dirty_worktrees,
             )
         elif a.cmd == 'next-cycle':
             res = start_next_cycle(

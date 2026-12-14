@@ -9,7 +9,7 @@ Las siguientes 10 claves definen criterios obligatorios que **SI O SI** deben cu
 ## 1. CLAVE: `DISPOSE` (Liberacion determinista de recursos, cierre de BD y cero fugas)
 - Todo recurso adquirido (archivos, file descriptors, locks `flock`, conexiones SQLite/BD, sockets HTTP, procesos hijos, navegadores headless, listeners de eventos, timers, directorios temporales y worktrees de prueba) **DEBE** liberarse de forma determinista (`try/finally`, `with`/context manager, `IDisposable`/`using`, `close()`/`shutdown()`).
 - **Cierre obligatorio de conexiones a BD:** en Python `sqlite3`, `with sqlite3.connect(...) as conn:` solo hace commit/rollback pero **no cierra la conexion**; siempre cerrar explicitamente con `conn.close()` en `finally` (o `contextlib.closing`).
-- Prohibido dejar procesos zombis, archivos temporales huerfanos o fallos de limpieza silenciados (nada de `ignore_errors=True` sin comprobar residuos).
+- Prohibido dejar procesos zombis, puertos ocupados entre worktrees (`scripts/branch_lifecycle.py check-ports`), archivos temporales huerfanos o fallos de limpieza silenciados (nada de `ignore_errors=True` sin comprobar residuos).
 - Regla de no-regresion: `Q(T(P))` en memoria, handles y recursos nunca puede ser peor que `Q(P)`.
 
 ---

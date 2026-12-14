@@ -129,6 +129,79 @@ class BranchLifecycleTests(unittest.TestCase):
             with self.assertRaises(bl.LifecycleError):
                 bl.register_branch(m, 'main', 'a' * 40, 'should fail')
 
+    def test_unregistered_branch_preserved_and_dirty_worktree_blocks_removal(self):
+        git_bin = _git_bin()
+        if not git_bin:
+            self.skipTest('trusted git binary not available')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / 'repo'; repo.mkdir()
+            manifest = t / 'state' / 'CYCLE-EDGE.json'
+
+            _run_git(repo, git_bin, 'init', '-b', 'main')
+            _run_git(repo, git_bin, 'config', 'user.email', 'teseo@example.local')
+            _run_git(repo, git_bin, 'config', 'user.name', 'Teseo Test')
+            (repo / 'app.py').write_text('v = 0\n', encoding='utf-8')
+            _run_git(repo, git_bin, 'add', 'app.py')
+            _run_git(repo, git_bin, 'commit', '-m', 'init')
+
+            # Create an unregistered stray branch outside the cycle
+            _run_git(repo, git_bin, 'branch', 'hotfix/suelta', 'main')
+
+            # Create winner branch inside its own worktree
+            wt_win = t / 'wt-win'
+            _run_git(repo, git_bin, 'worktree', 'add', '-b', 'feat/win', str(wt_win), 'main')
+            (wt_win / 'app.py').write_text('v = 2\n', encoding='utf-8')
+            _run_git(wt_win, git_bin, 'add', 'app.py')
+            _run_git(wt_win, git_bin, 'commit', '-m', 'win change')
+            win_sha = _run_git(wt_win, git_bin, 'rev-parse', 'HEAD')
+
+            # Leave an uncommitted dirty file inside wt-win
+            (wt_win / 'unsaved.txt').write_text('wip\n', encoding='utf-8')
+
+            bl.init_cycle(manifest, 'CYCLE-EDGE', 'PROMO-EDGE', target_branch='main')
+            bl.register_branch(manifest, 'feat/win', win_sha, 'Winner in worktree', worktree=str(wt_win), state='VERIFIED_CANDIDATE')
+
+            # audit_workspace detects both the dirty worktree and the stray unregistered branch
+            aud = bl.audit_workspace(manifest, repo)
+            self.assertEqual(aud['status'], 'BLOCKED')
+            self.assertEqual(aud['unregisteredBranches'], ['hotfix/suelta'])
+            self.assertEqual(len(aud['dirtyWorktrees']), 1)
+
+            # execute_promotion refuses to delete a dirty worktree (zero data loss)
+            with self.assertRaises(bl.LifecycleError) as ctx:
+                bl.execute_promotion(manifest, repo, 'feat/win', verdict='VERIFIED')
+            self.assertIn('DIRTY_WORKTREE_REFUSED_REMOVAL', str(ctx.exception))
+
+            # Clean the worktree, then promote cleanly: removes wt-win & feat/win, preserves hotfix/suelta!
+            (wt_win / 'unsaved.txt').unlink()
+            res = bl.execute_promotion(manifest, repo, 'feat/win', verdict='VERIFIED')
+            self.assertEqual(res['status'], 'PROMOTED')
+            self.assertEqual(res['unregisteredBranchesPreserved'], ['hotfix/suelta'])
+            self.assertFalse(wt_win.exists())
+            remaining = _run_git(repo, git_bin, 'branch', '--format=%(refname:short)').splitlines()
+            self.assertEqual(sorted(remaining), ['hotfix/suelta', 'main'])
+
+    def test_zombie_port_and_pid_guard(self):
+        import os
+        import socket
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen(1)
+            busy_port = srv.getsockname()[1]
+            res_busy = bl.check_ports_and_pids(ports=[busy_port], pids=[os.getpid()])
+            self.assertEqual(res_busy['status'], 'BLOCKED')
+            self.assertIn(busy_port, res_busy['occupiedPorts'])
+            self.assertIn(os.getpid(), res_busy['alivePids'])
+        finally:
+            srv.close()
+
+        res_free = bl.check_ports_and_pids(ports=[busy_port])
+        self.assertEqual(res_free['status'], 'VERIFIED')
+        self.assertIn(busy_port, res_free['freePorts'])
+
 
 if __name__ == '__main__':
     unittest.main()
