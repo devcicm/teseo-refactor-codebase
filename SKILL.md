@@ -474,7 +474,10 @@ correlación de campos en `scripts/correlation_graph.py` e `impact_graph.py`,
 `ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`,
 `MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA`, y
 `REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO`) están canonizadas en
-`references/claves-obligatorias.md`.
+`references/claves-obligatorias.md`. Todos los scripts pueden invocarse desde
+un único punto de entrada (`scripts/teseo.py <comando>`, incluyendo `profile
+--profile lightweight|standard|strict` y `doctor --repo <dir>` con veredicto
+separado de `technicalParity` y `custodyLevel`).
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

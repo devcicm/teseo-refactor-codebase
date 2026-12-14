@@ -11,7 +11,9 @@ Guarantees that multi-step workflows never leave partial state behind:
     COMPENSATION_FAILED (never fakes rollback or silently retries).
 """
 from __future__ import annotations
+import argparse
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sys
 from typing import Any, Callable
@@ -192,6 +194,70 @@ def run_saga(
             return res
 
     return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}
+
+
+def run_declarative_plan(plan: dict[str, Any], *, state_dir: Path | None = None) -> dict[str, Any]:
+    """Execute a declarative JSON SAGA plan (simulation/validation/idempotency CLI bridge)."""
+    if not isinstance(plan, dict):
+        raise SagaError('PLAN_NOT_OBJECT')
+    raw_steps = plan.get('steps')
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise SagaError('EMPTY_SAGA_STEPS')
+    max_retries = plan.get('maxRetries', 0)
+    idem_key = plan.get('idempotencyKey')
+    span_id = plan.get('spanId')
+    completed_keys = set(plan.get('completedIdempotencyKeys', [])) if isinstance(plan.get('completedIdempotencyKeys'), list) else None
+
+    ctx: dict[str, Any] = {'events': []}
+    steps: list[SagaStep] = []
+    for item in raw_steps:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id'].strip():
+            raise SagaError('INVALID_SAGA_STEP')
+        sid = item['id']
+        fail_times = item.get('failTimes', 0)
+        if isinstance(fail_times, bool) or not isinstance(fail_times, int) or fail_times < 0:
+            raise SagaError(f'INVALID_FAIL_TIMES:{sid}')
+        counter = {'n': 0}
+
+        def _make_action(step_id: str, limit: int, cnt: dict[str, int]):
+            def _act(c: dict[str, Any]):
+                cnt['n'] += 1
+                c['events'].append(f'exec:{step_id}#{cnt["n"]}')
+                if cnt['n'] <= limit:
+                    raise RuntimeError(f'SIMULATED_FAIL:{step_id}')
+            return _act
+
+        def _make_comp(step_id: str):
+            def _comp(c: dict[str, Any]):
+                c['events'].append(f'comp:{step_id}')
+            return _comp
+
+        steps.append(SagaStep(sid, _make_action(sid, fail_times, counter), _make_comp(sid)))
+
+    return run_saga(
+        steps, context=ctx, max_retries=max_retries,
+        state_dir=state_dir, span_id=span_id,
+        idempotency_key=idem_key, idempotency_store=completed_keys,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--plan', required=True, type=Path, help='JSON declarative SAGA plan')
+    ap.add_argument('--state-dir', type=Path, help='optional durable Teseo stateDir to persist SAGA record')
+    a = ap.parse_args(argv)
+    try:
+        plan = json.loads(a.plan.read_text(encoding='utf-8-sig'))
+        res = run_declarative_plan(plan, state_dir=a.state_dir)
+    except (SagaError, OSError, ValueError) as exc:
+        print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get('status') == 'VERIFIED' else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
 
 
 def make_sqlite_snapshot_step(
@@ -418,3 +484,67 @@ def run_validated_saga(
         return res
 
     return {'status': 'BLOCKED', 'reason': 'SAGA_EXHAUSTED', 'history': history}
+
+
+def run_declarative_plan(plan: dict[str, Any], *, state_dir: Path | None = None) -> dict[str, Any]:
+    """Execute a declarative JSON SAGA plan (simulation/validation/idempotency CLI bridge)."""
+    if not isinstance(plan, dict):
+        raise SagaError('PLAN_NOT_OBJECT')
+    raw_steps = plan.get('steps')
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise SagaError('EMPTY_SAGA_STEPS')
+    max_retries = plan.get('maxRetries', 0)
+    idem_key = plan.get('idempotencyKey')
+    span_id = plan.get('spanId')
+    completed_keys = set(plan.get('completedIdempotencyKeys', [])) if isinstance(plan.get('completedIdempotencyKeys'), list) else None
+
+    ctx: dict[str, Any] = {'events': []}
+    steps: list[SagaStep] = []
+    for item in raw_steps:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id'].strip():
+            raise SagaError('INVALID_SAGA_STEP')
+        sid = item['id']
+        fail_times = item.get('failTimes', 0)
+        if isinstance(fail_times, bool) or not isinstance(fail_times, int) or fail_times < 0:
+            raise SagaError(f'INVALID_FAIL_TIMES:{sid}')
+        counter = {'n': 0}
+
+        def _make_action(step_id: str, limit: int, cnt: dict[str, int]):
+            def _act(c: dict[str, Any]):
+                cnt['n'] += 1
+                c['events'].append(f'exec:{step_id}#{cnt["n"]}')
+                if cnt['n'] <= limit:
+                    raise RuntimeError(f'SIMULATED_FAIL:{step_id}')
+            return _act
+
+        def _make_comp(step_id: str):
+            def _comp(c: dict[str, Any]):
+                c['events'].append(f'comp:{step_id}')
+            return _comp
+
+        steps.append(SagaStep(sid, _make_action(sid, fail_times, counter), _make_comp(sid)))
+
+    return run_saga(
+        steps, context=ctx, max_retries=max_retries,
+        state_dir=state_dir, span_id=span_id,
+        idempotency_key=idem_key, idempotency_store=completed_keys,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--plan', required=True, type=Path, help='JSON declarative SAGA plan')
+    ap.add_argument('--state-dir', type=Path, help='optional durable Teseo stateDir to persist SAGA record')
+    a = ap.parse_args(argv)
+    try:
+        plan = json.loads(a.plan.read_text(encoding='utf-8-sig'))
+        res = run_declarative_plan(plan, state_dir=a.state_dir)
+    except (SagaError, OSError, ValueError) as exc:
+        print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get('status') == 'VERIFIED' else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

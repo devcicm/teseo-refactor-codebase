@@ -11,6 +11,7 @@ Honest disclaimer: operational engineering alignment with ISO/IEC 25010
 from __future__ import annotations
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -18,7 +19,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 import contract_check  # noqa: E402
 import environment_probe  # noqa: E402
+import migration_audit  # noqa: E402
 import process_trace  # noqa: E402
+import security_slo_audit  # noqa: E402
 import workflow_check  # noqa: E402
 
 ISO_PHASES = (
@@ -85,6 +88,14 @@ def audit_sdlc(
             p0cd_prob.append('UNSAFE_PRODUCTION_OR_REMOTE_ENV')
         elif safety.get('missing_required_env_keys'):
             p0cd_prob.append('INCOMPLETE_CONFIG_ASK_OWNER')
+        sec_rep = security_slo_audit.audit_project(project_root)
+        p0cd_ev.append(f'security:{sec_rep["status"]}')
+        if sec_rep['status'] == 'BLOCKED':
+            p0cd_prob.extend(sec_rep['problems'])
+        mig_rep = migration_audit.audit_migrations(project_root)
+        p0cd_ev.append(f'migrations:{mig_rep["status"]}')
+        if mig_rep['status'] == 'BLOCKED':
+            p0cd_prob.extend(mig_rep['problems'])
         p0cd_status = 'BLOCKED' if p0cd_prob else 'VERIFIED'
     else:
         p0cd_status = 'UNVERIFIED'
@@ -245,8 +256,11 @@ def audit_sdlc(
     else:
         overall = 'VERIFIED'
 
+    custody_level = 'POSIX_CONFINED' if os.name == 'posix' else 'WINDOWS_PARTIAL'
     return {
         'status': overall,
+        'technicalParity': overall,
+        'custodyLevel': custody_level,
         'scope': 'TESEO_SDLC_ISO25010_OPERATIONAL_ALIGNMENT',
         'certificationClaim': False,
         'disclaimer': 'Alineacion operativa verificable con ISO/IEC 25010 (ref. ISO/IEC/IEEE 12207); no es certificacion ISO acreditada.',

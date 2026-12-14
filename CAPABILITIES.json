@@ -543,6 +543,17 @@
       ]
     },
     {
+      "id": "UNIFIED_CLI_PROFILES_AND_TWO_AXIS_DOCTOR",
+      "status": "TESTED_SCOPE",
+      "claim": "CLI unificado teseo.py sobre todos los scripts del protocolo con perfiles proporcionales al riesgo (lightweight/standard/strict), doctor pasivo con veredicto de dos ejes (technicalParity separado de custodyLevel) y delegacion directa a saga_runner.py --plan",
+      "evidence": [
+        "scripts/teseo.py",
+        "scripts/sdlc_audit.py",
+        "scripts/saga_runner.py",
+        "tests/test_v25_unified_cli.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",
