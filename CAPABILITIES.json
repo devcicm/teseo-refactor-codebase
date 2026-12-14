@@ -545,12 +545,15 @@
     {
       "id": "UNIFIED_CLI_PROFILES_AND_TWO_AXIS_DOCTOR",
       "status": "TESTED_SCOPE",
-      "claim": "CLI unificado teseo.py sobre todos los scripts del protocolo con perfiles proporcionales al riesgo (lightweight/standard/strict), doctor pasivo con veredicto de dos ejes (technicalParity separado de custodyLevel) y delegacion directa a saga_runner.py --plan",
+      "claim": "CLI unificado teseo.py sobre todos los scripts del protocolo con perfiles proporcionales al riesgo (lightweight/standard/strict), doctor pasivo con veredicto de dos ejes (technicalParity separado de custodyLevel), contrato semantico unico (teseo_vocab.py / contrato-semantico.md) y delegacion directa a saga_runner.py --plan",
       "evidence": [
         "scripts/teseo.py",
+        "scripts/teseo_vocab.py",
         "scripts/sdlc_audit.py",
         "scripts/saga_runner.py",
-        "tests/test_v25_unified_cli.py"
+        "references/contrato-semantico.md",
+        "tests/test_v25_unified_cli.py",
+        "tests/test_v25_semantic_contract.py"
       ]
     },
     {

@@ -21,6 +21,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from path_policy import is_link_or_junction  # noqa: E402
+from teseo_vocab import validate_optional_schema_version  # noqa: E402
 
 SKIP_DIRS = frozenset({'.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', '.tox', '.mypy_cache'})
 MAX_SCAN_FILES = 1500
@@ -145,6 +146,9 @@ def evaluate_slo_budgets(spec: dict[str, Any]) -> dict[str, Any]:
     """Validate observed operational metrics against SLO/SLI budgets (Q(P) non-regression)."""
     if not isinstance(spec, dict):
         return {'status': 'BLOCKED', 'problems': ['SLO_SPEC_NOT_OBJECT'], 'checked': 0}
+    ver_err = validate_optional_schema_version(spec, 'slo_spec')
+    if ver_err:
+        return {'status': 'BLOCKED', 'problems': [ver_err], 'checked': 0}
     budgets = spec.get('budgets')
     observed = spec.get('observed')
     if not isinstance(budgets, dict) or not isinstance(observed, dict):
@@ -216,7 +220,7 @@ def audit_project(root: Path, *, slo_spec: dict[str, Any] | None = None) -> dict
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--root', required=True, type=Path, help='project directory to audit passively')
+    ap.add_argument('--root', '--repo', dest='root', required=True, type=Path, help='project directory to audit passively')
     ap.add_argument('--slo-spec', type=Path, help='optional JSON file with {budgets: {...}, observed: {...}}')
     a = ap.parse_args(argv)
     slo_doc = None

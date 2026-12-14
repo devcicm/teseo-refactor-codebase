@@ -913,7 +913,7 @@ def read_domain_memory(
         if latest_cp_path.is_file():
             try:
                 parsed_cp = json.loads(latest_cp_path.read_text(encoding='utf-8'))
-                if isinstance(parsed_cp, dict):
+                if isinstance(parsed_cp, dict) and parsed_cp.get('version') == 'teseo-checkpoint-v1':
                     af = parsed_cp.get('affectedFiles')
                     latest_cp = {
                         'checkpointId': parsed_cp.get('checkpointId'),
@@ -921,6 +921,8 @@ def read_domain_memory(
                         'cutHash': parsed_cp.get('cutHash'),
                         'affectedFiles': af[:20] if isinstance(af, list) else [],
                     }
+                else:
+                    problems.append('LATEST_CHECKPOINT_BAD_VERSION')
             except (ValueError, OSError):
                 problems.append('LATEST_CHECKPOINT_CORRUPT')
 
@@ -996,7 +998,7 @@ def _collect_memory_refs(state: Path, domain: str | None = None) -> dict | None:
             return None
         try:
             cp_doc = json.loads(path.read_text(encoding='utf-8'))
-            if isinstance(cp_doc, dict):
+            if isinstance(cp_doc, dict) and cp_doc.get('version') == 'teseo-checkpoint-v1':
                 af = cp_doc.get('affectedFiles')
                 return (str(cp_doc.get('createdAt', '')), {
                     'checkpointId': cp_doc.get('checkpointId'),
@@ -1426,7 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
+    return 2 if isinstance(res, dict) and res.get('status') == 'BLOCKED' else 0
 
 
 if __name__ == '__main__':

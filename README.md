@@ -49,8 +49,10 @@ references/                 # 77 criterios, fundamentos, gobernanza y v2.5
   cataloga-problemas.json   # catálogo de tipos de incidente, sembrado con incidentes reales
   cataloga-problemas.md     # DMAIC, 5S y Kaizen sobre el proceso de refactor
   claves-obligatorias.md    # 10 claves obligatorias de cumplimiento (DISPOSE, BIG_O, ACOTAMIENTO, SAGA, estado, sinergia)
+  contrato-semantico.md     # vocabulario canonico, exit codes 0/1/2, ejes technicalParity/custodyLevel y SCHEMA_REGISTRY
 scripts/
-  teseo.py                  # CLI unificado de entrada (perfiles lightweight/standard/strict, doctor 2-ejes y despacho a todos los scripts)
+  teseo.py                  # CLI unificado de entrada (perfiles lightweight/standard/strict, doctor 2-ejes, schemas y despacho)
+  teseo_vocab.py            # fuente unica de vocabulario semantico, exit codes, custodia y SCHEMA_REGISTRY
   path_policy.py            # rutas seguras / matcher sin sobrealcance
   discover.py               # candidatos del código; nunca pruebas concluyentes
   environment_probe.py      # inventario PASIVO del entorno

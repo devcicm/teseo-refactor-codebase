@@ -20,9 +20,12 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import state_snapshot  # noqa: E402
+from teseo_vocab import (  # noqa: E402
+    KNOWN_VALIDATOR_STATUSES as KNOWN_STATUSES,
+    PASS_STATUSES,
+    validate_optional_schema_version,
+)
 
-PASS_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK'})
-KNOWN_STATUSES = frozenset({'VERIFIED', 'PASS', 'OK', 'BLOCKED', 'FAIL', 'PARTIAL', 'UNVERIFIED'})
 RESERVED_STEP_IDS = frozenset({'__validate__'})
 MAX_ALLOWED_RETRIES = 10
 
@@ -200,6 +203,9 @@ def run_declarative_plan(plan: dict[str, Any], *, state_dir: Path | None = None)
     """Execute a declarative JSON SAGA plan (simulation/validation/idempotency CLI bridge)."""
     if not isinstance(plan, dict):
         raise SagaError('PLAN_NOT_OBJECT')
+    ver_err = validate_optional_schema_version(plan, 'saga_plan')
+    if ver_err:
+        raise SagaError(ver_err)
     raw_steps = plan.get('steps')
     if not isinstance(raw_steps, list) or not raw_steps:
         raise SagaError('EMPTY_SAGA_STEPS')
@@ -490,6 +496,9 @@ def run_declarative_plan(plan: dict[str, Any], *, state_dir: Path | None = None)
     """Execute a declarative JSON SAGA plan (simulation/validation/idempotency CLI bridge)."""
     if not isinstance(plan, dict):
         raise SagaError('PLAN_NOT_OBJECT')
+    ver_err = validate_optional_schema_version(plan, 'saga_plan')
+    if ver_err:
+        raise SagaError(ver_err)
     raw_steps = plan.get('steps')
     if not isinstance(raw_steps, list) or not raw_steps:
         raise SagaError('EMPTY_SAGA_STEPS')

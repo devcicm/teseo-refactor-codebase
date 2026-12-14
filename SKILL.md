@@ -476,8 +476,10 @@ correlación de campos en `scripts/correlation_graph.py` e `impact_graph.py`,
 `REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO`) están canonizadas en
 `references/claves-obligatorias.md`. Todos los scripts pueden invocarse desde
 un único punto de entrada (`scripts/teseo.py <comando>`, incluyendo `profile
---profile lightweight|standard|strict` y `doctor --repo <dir>` con veredicto
-separado de `technicalParity` y `custodyLevel`).
+--profile lightweight|standard|strict`, `doctor --repo <dir>` con veredicto
+separado de `technicalParity` y `custodyLevel`, y `schemas`). El vocabulario
+semántico, códigos de salida (`0/1/2`) y registro de esquemas `teseo-*-v*`
+están canonizados en `references/contrato-semantico.md` y `scripts/teseo_vocab.py`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,

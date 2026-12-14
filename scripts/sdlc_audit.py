@@ -19,9 +19,11 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 import contract_check  # noqa: E402
 import environment_probe  # noqa: E402
+import git_guard  # noqa: E402
 import migration_audit  # noqa: E402
 import process_trace  # noqa: E402
 import security_slo_audit  # noqa: E402
+import teseo_vocab  # noqa: E402
 import workflow_check  # noqa: E402
 
 ISO_PHASES = (
@@ -256,11 +258,12 @@ def audit_sdlc(
     else:
         overall = 'VERIFIED'
 
-    custody_level = 'POSIX_CONFINED' if os.name == 'posix' else 'WINDOWS_PARTIAL'
+    custody_level, custody_detail = teseo_vocab.resolve_custody_level(project_root, git_guard)
     return {
         'status': overall,
         'technicalParity': overall,
         'custodyLevel': custody_level,
+        'custodyDetail': custody_detail,
         'scope': 'TESEO_SDLC_ISO25010_OPERATIONAL_ALIGNMENT',
         'certificationClaim': False,
         'disclaimer': 'Alineacion operativa verificable con ISO/IEC 25010 (ref. ISO/IEC/IEEE 12207); no es certificacion ISO acreditada.',
@@ -271,7 +274,7 @@ def audit_sdlc(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--project', type=Path)
+    ap.add_argument('--project', '--repo', dest='project', type=Path)
     ap.add_argument('--state-dir', type=Path)
     ap.add_argument('--evaluator-dir', type=Path)
     ap.add_argument('--as-is', type=Path)

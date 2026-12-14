@@ -24,6 +24,7 @@ import git_guard as gg  # noqa: E402
 import impact_graph as ig  # noqa: E402
 import migration_audit as ma  # noqa: E402
 import security_slo_audit as ssa  # noqa: E402
+import teseo_vocab as vocab  # noqa: E402
 
 SUBCOMMAND_SCRIPTS: dict[str, str] = {
     'discover': 'discover.py',
@@ -112,18 +113,8 @@ def run_doctor(repo_root: Path, *, slo_spec: dict[str, Any] | None = None) -> di
         ig_sum = {'status': 'UNVERIFIED', 'reason': str(exc)}
         cycles = []
 
-    # Custody axis (independent from technical parity to eliminate PARTIAL fatigue)
-    if os.name == 'posix' and gg.TRUSTED_GIT:
-        custody_level = 'POSIX_FULL'
-        custody_detail = 'POSIX + /usr/bin/git available'
-    else:
-        try:
-            wc = gg.windows_custody_inspect(root, require_clean=False)
-            custody_level = 'WINDOWS_PARTIAL'
-            custody_detail = f"confinement={wc['confinement']} clean={wc['clean']}"
-        except Exception as exc:
-            custody_level = 'UNVERIFIED_CUSTODY'
-            custody_detail = str(exc)
+    # Custody axis (single canonical resolver shared with sdlc_audit.py)
+    custody_level, custody_detail = vocab.resolve_custody_level(root, gg)
 
     tech_problems: list[str] = []
     tech_warnings: list[str] = []
@@ -167,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ('-h', '--help'):
         print(json.dumps({
             'usage': 'teseo.py <command> [args...]',
-            'builtinCommands': ['profile', 'doctor', 'list'],
+            'builtinCommands': ['profile', 'doctor', 'list', 'schemas'],
             'delegatedCommands': sorted(SUBCOMMAND_SCRIPTS.keys()),
         }, ensure_ascii=False, indent=2))
         return 0
@@ -175,6 +166,16 @@ def main(argv: list[str] | None = None) -> int:
     cmd, rest = args[0], args[1:]
     if cmd == 'list':
         print(json.dumps({'status': 'VERIFIED', 'commands': SUBCOMMAND_SCRIPTS}, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == 'schemas':
+        print(json.dumps({
+            'status': 'VERIFIED',
+            'schemas': vocab.SCHEMA_REGISTRY,
+            'verdicts': sorted(vocab.VERDICTS),
+            'custodyLevels': sorted(vocab.CUSTODY_LEVELS),
+            'confinementLevels': sorted(vocab.CONFINEMENT_LEVELS),
+            'exitCodes': {'ok': vocab.EXIT_OK, 'degraded': vocab.EXIT_DEGRADED, 'blocked': vocab.EXIT_BLOCKED},
+        }, ensure_ascii=False, indent=2))
         return 0
     if cmd == 'profile':
         ap = argparse.ArgumentParser(prog='teseo.py profile')

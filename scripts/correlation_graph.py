@@ -26,6 +26,9 @@ from pathlib import Path
 import sys
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from teseo_vocab import CORRELATION_FIELD_TYPES as VALID_FIELD_TYPES  # noqa: E402
+
 CORRELATION_VERSION = 'teseo-correlation-graph-v1'
 VALID_NODE_KINDS = frozenset({
     'domain', 'service', 'endpoint', 'component', 'model', 'table', 'test', 'file',
@@ -33,9 +36,6 @@ VALID_NODE_KINDS = frozenset({
 VALID_RELATIONS = frozenset({'OWNS', 'IMPORTS', 'CONSUMES', 'EXECUTES', 'TESTS'})
 DATAFLOW_RELATIONS = frozenset({'CONSUMES', 'EXECUTES', 'IMPORTS'})
 ACYCLIC_RELATIONS = ('OWNS', 'IMPORTS', 'CONSUMES', 'EXECUTES')
-VALID_FIELD_TYPES = frozenset({
-    'string', 'integer', 'number', 'boolean', 'array', 'object', 'null', 'any',
-})
 
 
 class CorrelationError(ValueError):

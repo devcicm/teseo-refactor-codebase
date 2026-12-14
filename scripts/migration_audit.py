@@ -145,7 +145,7 @@ def audit_migrations(root: Path) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--root', required=True, type=Path, help='project directory to audit passively')
+    ap.add_argument('--root', '--repo', dest='root', required=True, type=Path, help='project directory to audit passively')
     a = ap.parse_args(argv)
     res = audit_migrations(a.root)
     print(json.dumps(res, ensure_ascii=False, indent=2))

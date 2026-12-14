@@ -416,7 +416,7 @@ def reconcile_with_contract(extracted: dict, contract: dict, *, strict_undeclare
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--root', required=True, type=Path, help='project source directory to scan statically')
+    ap.add_argument('--root', '--repo', dest='root', required=True, type=Path, help='project source directory to scan statically')
     ap.add_argument('--reconcile', type=Path, help='service contract or workflow registry JSON to reconcile against code')
     ap.add_argument('--strict-undeclared', action='store_true', help='treat undeclared code routes as BLOCKED instead of PARTIAL')
     a = ap.parse_args(argv)
