@@ -152,6 +152,43 @@ class GateTest(unittest.TestCase):
         finally:
             os.close(held)
 
+    def test_gate_blocks_symlink_cwd_bad_name_missing_binary_and_preserves_prior_logs(self):
+        # Bad command name with path separator is blocked.
+        self.commands = [{'name': '../escape', 'argv': [self.py, '-c', '1'], 'timeout': 10, 'cwd': '.'}]
+        self.write_contract()
+        code, result = self.gate()
+        self.assertEqual((code, result['status']), (2, 'BLOCKED'))
+        # Committed symlink cwd cannot escape the worktree in plan or run.
+        outside = self.base / 'outside_target'
+        outside.mkdir()
+        (self.ref / 'linkdir').symlink_to(outside)
+        git(self.ref, 'add', 'linkdir')
+        git(self.ref, 'commit', '-qm', 'add symlink')
+        self.i = identity(self.ref)
+        self.commands = [{'name': 'escape', 'argv': [self.py, '-c', 'print("hi")'], 'timeout': 10, 'cwd': 'linkdir'}]
+        self.write_contract()
+        plan_code, plan_res = self.gate(plan=True)
+        self.assertEqual((plan_code, plan_res['status']), (2, 'BLOCKED'))
+        self.assertIn('GATE_CWD_SYMLINK', plan_res['reason'])
+        run_code, run_res = self.gate(plan=False)
+        self.assertEqual((run_code, run_res['status']), (1, 'BLOCKED'))
+        self.assertIn('GATE_CWD_SYMLINK', run_res['commands'][0]['reason'])
+        # Missing binary records BLOCKED in the ledger instead of crashing.
+        self.commands = [{'name': 'missing', 'argv': ['teseo_nonexistent_bin_xyz'], 'timeout': 10, 'cwd': '.'}]
+        self.write_contract()
+        miss_code, miss_res = self.gate()
+        self.assertEqual((miss_code, miss_res['status']), (1, 'BLOCKED'))
+        self.assertIn('GATE_EXEC_ERROR', miss_res['commands'][0]['reason'])
+        # Two consecutive PASS runs keep distinct log files so prior hashes stay verifiable.
+        self.commands = [{'name': 'compile', 'argv': [self.py, '-c', 'print("run")'], 'timeout': 10, 'cwd': '.'}]
+        self.write_contract()
+        c1, r1 = self.gate()
+        c2, r2 = self.gate()
+        self.assertEqual((c1, c2), (0, 0))
+        self.assertNotEqual(r1['commands'][0]['log'], r2['commands'][0]['log'])
+        self.assertTrue((self.state / r1['commands'][0]['log']).is_file())
+        self.assertTrue((self.state / r2['commands'][0]['log']).is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

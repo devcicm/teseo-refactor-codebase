@@ -395,6 +395,150 @@ class RunStateTests(unittest.TestCase):
             self.assertEqual(process.returncode, 1)
             self.assertTrue(any('PIECE_NOT_ON_SHELF' in p for p in json.loads(process.stdout)['run_state']['problems']))
 
+    def test_evaluator_dir_corroborates_external_verdict_and_rejects_tampering(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            state_dir = d / 'state'
+            eval_dir = d / 'evaluator'
+            wt_dir = d / 'worktree'
+            state_dir.mkdir()
+            eval_dir.mkdir()
+            wt_dir.mkdir()
+            verdict_file = eval_dir / 'EVALUACION-FASE-4.md'
+            verdict_file.write_text('# Veredicto fase 4: VERIFIED\n', encoding='utf-8')
+            digest = hashlib.sha256(verdict_file.read_bytes()).hexdigest()
+            events = run_events()
+            events[6]['refs'] = {'verdict': 'VERIFIED', 'phase': '4',
+                                 'verdictFile': verdict_file.name, 'verdictSha256': digest}
+            trace_path = write_jsonl(state_dir / 'TRACE-LEDGER.jsonl', events)
+            # Valid external corroboration.
+            res = pt.validate_trace(pt.read_events(trace_path)[0], evaluator_dir=eval_dir,
+                                    root=wt_dir, trace_path=trace_path)
+            self.assertEqual(res['status'], 'VERIFIED', res)
+            self.assertEqual(res['evaluator_provenance'], 'CORROBORATED_EXTERNAL')
+            # Same directory as trace is blocked (no separation of duties).
+            same = pt.validate_trace(pt.read_events(trace_path)[0], evaluator_dir=state_dir,
+                                     root=wt_dir, trace_path=trace_path)
+            self.assertEqual(same['status'], 'BLOCKED')
+            self.assertIn('EVALUATOR_DIR_NOT_SEPARATE', same['problems'])
+            # Tampered verdict file fails hash check.
+            verdict_file.write_text('# Altered\n', encoding='utf-8')
+            tampered = pt.validate_trace(pt.read_events(trace_path)[0], evaluator_dir=eval_dir,
+                                         root=wt_dir, trace_path=trace_path)
+            self.assertEqual(tampered['status'], 'BLOCKED')
+            self.assertTrue(any('EVAL_VERDICT_HASH_MISMATCH' in p for p in tampered['problems']))
+            # Without verdictFile/verdictSha256, provenance is SELF_DECLARED_IN_TRACE and fails with --evaluator-dir.
+            plain_events = run_events()
+            plain_path = write_jsonl(state_dir / 'PLAIN.jsonl', plain_events)
+            plain_res = pt.validate_trace(pt.read_events(plain_path)[0])
+            self.assertEqual(plain_res['evaluator_provenance'], 'SELF_DECLARED_IN_TRACE')
+            uncorr = pt.validate_trace(pt.read_events(plain_path)[0], evaluator_dir=eval_dir,
+                                       root=wt_dir, trace_path=plain_path)
+            self.assertEqual(uncorr['status'], 'BLOCKED')
+            self.assertTrue(any('EVAL_VERDICT_UNCORROBORATED' in p for p in uncorr['problems']))
+
+    def test_closed_run_state_enforces_invariants(self):
+        rows = chain(run_events())
+        # Valid CLOSED state with matching phase and no pending pieces.
+        inv = [{'pieceId': 'STEP-7', 'kind': 'STEP', 'state': 'VERIFIED', 'phase': '4',
+                'location': {'kind': 'commit', 'ref': 'a' * 40}, 'evidence': ['ok']}]
+        ok = pt.validate_run_state(self.state(status='CLOSED', verdict='VERIFIED'),
+                                   inventory_rows=inv, trace_rows=rows)
+        self.assertEqual(ok['status'], 'VERIFIED', ok)
+        # CLOSED with pending items is BLOCKED.
+        with_pending = pt.validate_run_state(
+            self.state(status='CLOSED', pending=[{'pieceId': 'STEP-7', 'why': 'leftover'}]),
+            inventory_rows=inv, trace_rows=rows,
+        )
+        self.assertEqual(with_pending['status'], 'BLOCKED')
+        self.assertIn('CLOSED_WITH_PENDING', with_pending['problems'])
+        # CLOSED with open spans is BLOCKED.
+        open_trace = chain([e for e in run_events() if e['event'] != 'SPAN_END'])
+        with_open = pt.validate_run_state(self.state(status='CLOSED'), inventory_rows=inv, trace_rows=open_trace)
+        self.assertEqual(with_open['status'], 'BLOCKED')
+        self.assertIn('CLOSED_WITH_OPEN_SPANS', with_open['problems'])
+        # CLOSED without EVAL_VERDICT is BLOCKED.
+        no_eval = chain([e for e in run_events() if e['event'] != 'EVAL_VERDICT'])
+        without_eval = pt.validate_run_state(self.state(status='CLOSED'), inventory_rows=inv, trace_rows=no_eval)
+        self.assertEqual(without_eval['status'], 'BLOCKED')
+        self.assertIn('CLOSED_WITHOUT_EVAL_VERDICT', without_eval['problems'])
+        # CLOSED with non-terminal inventory piece is PARTIAL.
+        open_inv = [self.inventory_row('STEP-7', 'APPLIED')]
+        with_open_piece = pt.validate_run_state(self.state(status='CLOSED'), inventory_rows=open_inv, trace_rows=rows)
+        self.assertEqual(with_open_piece['status'], 'PARTIAL')
+        self.assertTrue(any('CLOSED_WITH_OPEN_PIECES:STEP-7' in w for w in with_open_piece['warnings']))
+
+    def test_phase_coherence_and_untraced_code_mutations_degrade_to_partial(self):
+        # Mirrors the real greenfield pilot gap: trace only opened FASE-0G and FASE-1,
+        # while RUN-STATE jumped to phase 5 and STEP pieces point to commit with 0 OPER.
+        pilot_trace = chain([
+            {'ts': T0, 'traceId': 'RUN-1', 'spanId': 'RUN-1', 'event': 'RUN_START', 'span': 'RUN', 'role': 'coordinator'},
+            {'ts': T0, 'traceId': 'RUN-1', 'spanId': 'FASE-0G', 'parent': 'RUN-1', 'event': 'SPAN_START', 'span': 'PHASE', 'role': 'coordinator'},
+            {'ts': T1, 'traceId': 'RUN-1', 'spanId': 'FASE-0G', 'event': 'SPAN_END', 'role': 'coordinator'},
+            {'ts': T1, 'traceId': 'RUN-1', 'spanId': 'FASE-1', 'parent': 'RUN-1', 'event': 'SPAN_START', 'span': 'PHASE', 'role': 'coordinator'},
+            {'ts': T2, 'traceId': 'RUN-1', 'spanId': 'EVAL-1', 'parent': 'FASE-1', 'event': 'EVAL_VERDICT', 'role': 'evaluator',
+             'refs': {'verdict': 'VERIFIED'}},
+            {'ts': T3, 'traceId': 'RUN-1', 'spanId': 'FASE-1', 'event': 'SPAN_END', 'role': 'coordinator'},
+        ])
+        pilot_inv = [
+            {'pieceId': 'PIEZA-1', 'kind': 'STEP', 'state': 'VERIFIED', 'phase': '3',
+             'location': {'kind': 'commit', 'ref': 'a' * 40}, 'evidence': ['ok']},
+        ]
+        inv_res = pt.validate_inventory(pilot_inv, trace_rows=pilot_trace)
+        self.assertEqual(inv_res['status'], 'PARTIAL')
+        self.assertIn('INVENTORY_PHASE_NOT_IN_TRACE:3', inv_res['warnings'])
+        self.assertTrue(any(w.startswith('UNTRACED_CODE_MUTATIONS:') for w in inv_res['warnings']))
+        rs_res = pt.validate_run_state(self.state(phase='5', status='CLOSED'),
+                                       inventory_rows=pilot_inv, trace_rows=pilot_trace)
+        self.assertEqual(rs_res['status'], 'PARTIAL')
+        self.assertIn('PHASE_NOT_IN_TRACE:5', rs_res['warnings'])
+
+    def test_hive_hardening_verdict_content_red_batch_and_zero_phases(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            st_dir = d / 'state'
+            ev_sub = st_dir / 'eval_sub'
+            ev_dir = d / 'eval'
+            wt_dir = d / 'wt'
+            st_dir.mkdir(); ev_sub.mkdir(); ev_dir.mkdir(); wt_dir.mkdir()
+            vf = ev_dir / 'EVAL.md'
+            vf.write_text('Estado: BLOCKED\n', encoding='utf-8')
+            digest = hashlib.sha256(vf.read_bytes()).hexdigest()
+            events = run_events()
+            events[6]['refs'] = {'verdict': 'VERIFIED', 'phase': '4',
+                                 'verdictFile': vf.name, 'verdictSha256': digest}
+            tp = write_jsonl(st_dir / 'TRACE-LEDGER.jsonl', events)
+            # Content declares BLOCKED while trace claims VERIFIED -> BLOCKED.
+            mismatch = pt.validate_trace(pt.read_events(tp)[0], evaluator_dir=ev_dir, root=wt_dir, trace_path=tp)
+            self.assertEqual(mismatch['status'], 'BLOCKED')
+            self.assertTrue(any('EVAL_VERDICT_CONTENT_MISMATCH' in p for p in mismatch['problems']))
+            # Evaluator subdir inside stateDir -> BLOCKED.
+            sub = pt.validate_trace(pt.read_events(tp)[0], evaluator_dir=ev_sub, root=wt_dir, trace_path=tp)
+            self.assertEqual(sub['status'], 'BLOCKED')
+            self.assertIn('EVALUATOR_DIR_NOT_SEPARATE', sub['problems'])
+        # Closing with BLOCKED verdict or RED batch is BLOCKED.
+        blocked_eval = run_events()
+        blocked_eval[6]['refs']['verdict'] = 'BLOCKED'
+        res_blocked = pt.validate_run_state(self.state(status='CLOSED', verdict='VERIFIED'),
+                                            trace_rows=chain(blocked_eval))
+        self.assertEqual(res_blocked['status'], 'BLOCKED')
+        self.assertIn('CLOSED_WITH_BLOCKED_VERDICT', res_blocked['problems'])
+        red_inv = [{'pieceId': 'B1', 'kind': 'BATCH', 'state': 'RED', 'phase': '4',
+                    'location': {'kind': 'commit', 'ref': 'a' * 40}, 'evidence': ['fail']}]
+        res_red = pt.validate_run_state(self.state(status='CLOSED'), inventory_rows=red_inv, trace_rows=chain(run_events()))
+        self.assertEqual(res_red['status'], 'BLOCKED')
+        self.assertIn('CLOSED_WITH_RED_BATCH', res_red['problems'])
+        # Zero PHASE spans still warns on CLOSED run with placed phase 5.
+        no_phases = chain([
+            {'ts': T0, 'traceId': 'RUN-1', 'spanId': 'RUN-1', 'event': 'RUN_START', 'span': 'RUN', 'role': 'coordinator'},
+            {'ts': T1, 'traceId': 'RUN-1', 'spanId': 'E1', 'event': 'EVAL_VERDICT', 'role': 'evaluator',
+             'refs': {'verdict': 'VERIFIED'}},
+        ])
+        res_zero = pt.validate_run_state(self.state(phase='5', status='CLOSED'), trace_rows=no_phases)
+        self.assertIn('PHASE_NOT_IN_TRACE:5', res_zero['warnings'])
+
 
 if __name__ == '__main__':
     unittest.main()

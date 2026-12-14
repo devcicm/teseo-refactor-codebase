@@ -14,8 +14,9 @@ and re-pin the remaining worktrees to the new verified commit.
 """
 from __future__ import annotations
 import argparse
+import heapq
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -136,11 +137,16 @@ def propose_order(branches, core, related, declared):
     Defense in depth: plan() validates before calling, but this is a public API."""
     if not all(isinstance(branch, str) for branch in branches):
         raise Blocked('BRANCHES_MUST_BE_STRINGS')
+    branch_set = set(branches)
+    seen_pairs = set()
     deduped = []
     for first, second in declared:
         if first == second:
             raise Blocked('SELF_DEPENDENCY')
-        if (first, second) not in deduped:
+        if first not in branch_set or second not in branch_set:
+            raise Blocked(f'UNKNOWN_BRANCH_IN_DECLARED:{first}->{second}')
+        if (first, second) not in seen_pairs:
+            seen_pairs.add((first, second))
             deduped.append((first, second))  # a repeated constraint is a typo, not a cycle
     declared = deduped
     waiting_for = {b: set() for b in branches}
@@ -149,16 +155,16 @@ def propose_order(branches, core, related, declared):
         waiting_for[after].add(before)
         unlocks[before].append(after)
     rank = lambda b: (not core[b], len(related[b]), b)  # noqa: E731
-    ready = sorted((b for b in branches if not waiting_for[b]), key=rank)
+    ready = [(rank(b), b) for b in branches if not waiting_for[b]]
+    heapq.heapify(ready)
     order = []
     while ready:
-        branch = ready.pop(0)
+        _, branch = heapq.heappop(ready)
         order.append(branch)
         for other in unlocks[branch]:
             waiting_for[other].discard(branch)
             if not waiting_for[other]:
-                ready.append(other)
-        ready.sort(key=rank)
+                heapq.heappush(ready, (rank(other), other))
     if len(order) != len(branches):
         raise Blocked('DEPENDENCY_CYCLE: ' + ', '.join(sorted(set(branches) - set(order))))
     return order
@@ -202,6 +208,56 @@ def kernel_report(graph, threshold, source, limitations=LIMITATIONS):
             'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
                        for f, ratio in graph.kernel(threshold).items()],
             'limitations': list(limitations)}
+
+
+def _module_specs_for(path: str) -> set[str]:
+    """Candidate import specifiers that could refer to a newly added source file."""
+    p = PurePosixPath(path)
+    specs = {path}
+    no_ext = str(p.with_suffix(''))
+    specs.add(no_ext)
+    specs.add('./' + no_ext)
+    specs.add('./' + p.stem)
+    if p.suffix == '.py':
+        parts = list(p.with_suffix('').parts)
+        if parts and parts[-1] == '__init__':
+            parts = parts[:-1]
+        if parts:
+            specs.add('.'.join(parts))
+            if len(parts) == 1:
+                specs.add(parts[0])
+    return specs
+
+
+def _matches_added_module(importer: str, spec: str, added_index: dict[str, set[str]]) -> list[str]:
+    """Return newly added files from another branch that could satisfy an unresolved import spec."""
+    if not isinstance(spec, str) or not spec:
+        return []
+    hits = set()
+    if spec in added_index:
+        hits.update(added_index[spec])
+    if '.' in spec and not spec.startswith('.'):
+        parent_spec = spec.rsplit('.', 1)[0]
+        if parent_spec in added_index:
+            hits.update(added_index[parent_spec])
+    if spec.startswith('./') or spec.startswith('../'):
+        base_dir = PurePosixPath(importer).parent
+        rel = base_dir / spec
+        parts = []
+        valid = True
+        for seg in rel.parts:
+            if seg == '..':
+                if not parts:
+                    valid = False
+                    break
+                parts.pop()
+            elif seg not in ('', '.'):
+                parts.append(seg)
+        if valid and parts:
+            norm = '/'.join(parts)
+            if norm in added_index:
+                hits.update(added_index[norm])
+    return sorted(hits)
 
 
 def branch_impact(graph, kernel_files, changed, threshold, tip=None):
@@ -319,10 +375,51 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
         if not tips:
             return None
         return code_graph_from_git(repo, branch, analyzer) if analyzer else ImportGraph(sources_of(repo, branch))
-    impact = {b: branch_impact(base, core[b], changes[b], threshold, tip_of(b)) for b in branches}
+    tip_graphs = {b: tip_of(b) for b in branches}
+    impact = {b: branch_impact(base, core[b], changes[b], threshold, tip_graphs[b]) for b in branches}
+
+    # Greenfield / new-module cross-branch coupling: if branch B has an unresolved
+    # import matching a new file added by branch A (absent from baseline), A and B
+    # are coupled and A integrates before B in separate batches.
+    inferred_order = list(declared)
+    if tips:
+        added_by_branch = {b: set(changes[b]) - set(base.files) for b in branches}
+        added_index_by_branch = {}
+        for b, added_files in added_by_branch.items():
+            idx: dict[str, set[str]] = {}
+            for path in added_files:
+                for sp in _module_specs_for(path):
+                    idx.setdefault(sp, set()).add(path)
+            added_index_by_branch[b] = idx
+        cross_pairs = []
+        for b in branches:
+            tg = tip_graphs[b]
+            if tg is None:
+                continue
+            for a in branches:
+                if a == b or not added_by_branch[a]:
+                    continue
+                matched = set()
+                for importer, imports in tg.raw.items():
+                    for _kind, spec, target, _flag, _line, _guarded in imports:
+                        if target is None:
+                            matched.update(_matches_added_module(importer, spec, added_index_by_branch[a]))
+                if matched:
+                    cross_pairs.append((a, b, sorted(matched)))
+        for a, b, matched in cross_pairs:
+            relations.append({'a': a, 'b': b, 'b_imports_new_module_from_a': matched})
+            related[a].add(b)
+            related[b].add(a)
+            coupled[a].add(b)
+            coupled[b].add(a)
+        cross_edges = {(a, b) for a, b, _ in cross_pairs}
+        for a, b, _ in cross_pairs:
+            if (b, a) not in cross_edges and (b, a) not in inferred_order and (a, b) not in inferred_order:
+                inferred_order.append((a, b))
+
     critical = {b: bool(core[b]) or impact[b]['criticality'] in ('KERNEL', 'BREAKS_IMPORT', 'BREAKS_REFERENCE')
                 for b in branches}
-    order = propose_order(branches, critical, coupled, declared)
+    order = propose_order(branches, critical, coupled, inferred_order)
     batches = propose_batches(order, critical, related)
     reasons = {}
     for branch in branches:
@@ -346,6 +443,8 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
                              f"{', '.join(ref['consumers'])}: compile will tell")
         elif not derived and found['criticality'] in ('KERNEL', 'SHARED'):
             notes.append(f"reached by {reached} ({found['criticality']})")
+        if found.get('new_unresolved_imports'):
+            notes.append(f"adds {len(found['new_unresolved_imports'])} unresolved new import(s): compile will tell")
         for a, b in declared:
             if b == branch:
                 notes.append(f'declared after {a}')
@@ -364,18 +463,23 @@ def plan(repo, baseline, branches, core_patterns=(), before=(), graph=None, thre
                 notes.append('removes what ' + r['b'] + ' starts using: compile will tell')
             if r['b'] == branch and 'a_starts_using_what_b_removes' in r:
                 notes.append('removes what ' + r['a'] + ' starts using: compile will tell')
+            if r['b'] == branch and 'b_imports_new_module_from_a' in r:
+                notes.append(f"imports new module(s) from {r['a']} ({', '.join(r['b_imports_new_module_from_a'])}): integrate {r['a']} first")
+            if r['a'] == branch and 'b_imports_new_module_from_a' in r:
+                notes.append(f"adds new module(s) imported by {r['b']} ({', '.join(r['b_imports_new_module_from_a'])})")
         reasons[branch] = notes or ['independent of every other branch']
 
     version = git_version(repo)
     simulation = {'status': 'NOT_TESTED',
                   'reason': f'git {version[0]}.{version[1]}: merge-tree --write-tree --merge-base needs 2.40'}
     if version >= MERGE_TREE_WRITE_TREE:
-        merger = MergeSimulation(repo, baseline)
+        baseline_oid = git(repo, 'rev-parse', '--verify', f'{baseline}^{{commit}}')
+        merger = MergeSimulation(repo, baseline_oid)
         try:
             steps = []
             for number, batch in enumerate(batches, 1):
                 for branch in batch:
-                    if git(repo, 'merge-base', baseline, branch) != baseline:
+                    if git(repo, 'merge-base', baseline_oid, branch) != baseline_oid:
                         # A rebased branch does not descend from the baseline:
                         # simulating with a forced merge-base silently dropped
                         # the baseline's own changes (false clean, git-verified).

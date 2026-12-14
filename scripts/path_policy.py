@@ -22,6 +22,18 @@ CONFINEMENT = 'POSIX_DIRFD' if POSIX_CONFINEMENT else 'PATH_CHECKS'
 class Denied(Exception):
     pass
 
+def is_link_or_junction(path: Path) -> bool:
+    """True when path is a symlink or a Windows NTFS junction/reparse point."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+        return True
+    is_junc = getattr(os.path, 'isjunction', None)
+    return bool(is_junc and is_junc(path))
+
+
 def components(path: str) -> tuple[str, ...]:
     if not isinstance(path, str) or not path or '\\' in path or '\x00' in path:
         raise Denied('INVALID_PATH')
@@ -150,3 +162,72 @@ def open_parent_confined(root: Path, relative: str):
     """Return (dirfd, basename). Caller MUST close fd."""
     parts = components(relative)
     return _open_directory(root, parts[:-1]), parts[-1]
+
+
+def open_or_create_parent_confined(root: Path, relative: str, mode: int = 0o755):
+    """Return (dirfd, basename, created_dirs), creating missing parents under root.
+
+    Every hop uses dir_fd + O_NOFOLLOW + O_DIRECTORY so a symlink component
+    cannot escape root even when intermediate directories are created.
+    On failure mid-way, removes any empty directories created during this call.
+    Caller MUST close fd.
+    """
+    if not POSIX_CONFINEMENT:
+        raise Denied('SECURE_DIRFD_UNSUPPORTED')
+    parts = components(relative)
+    root = Path(root)
+    if root.is_symlink():
+        raise Denied('SYMLINK_ROOT')
+    created: list[str] = []
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise Denied(f'PARENT_OPEN_FAILED: {exc}') from exc
+    try:
+        prefix: list[str] = []
+        for name in parts[:-1]:
+            prefix.append(name)
+            try:
+                nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(name, mode, dir_fd=fd)
+                    os.fsync(fd)
+                    created.append('/'.join(prefix))
+                except FileExistsError:
+                    pass
+                try:
+                    nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except OSError as exc:
+                    raise Denied(f'PARENT_OPEN_FAILED: {exc}') from exc
+            except OSError as exc:
+                raise Denied(f'PARENT_OPEN_FAILED: {exc}') from exc
+            os.close(fd)
+            fd = nxt
+        return fd, parts[-1], created
+    except BaseException:
+        os.close(fd)
+        rmdir_empty_confined(root, created)
+        raise
+
+
+def rmdir_empty_confined(root: Path, relative_dirs: list[str]) -> None:
+    """Best-effort removal of empty directories created by a step, deepest first."""
+    if not POSIX_CONFINEMENT or not relative_dirs:
+        return
+    root = Path(root)
+    if root.is_symlink():
+        return
+    for rel in reversed(relative_dirs):
+        try:
+            parts = components(rel)
+            parent_fd = _open_directory(root, parts[:-1])
+        except (Denied, OSError):
+            continue
+        try:
+            os.rmdir(parts[-1], dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(parent_fd)

@@ -22,12 +22,17 @@ SUPPORTED = {'TESTED_SCOPE','IMPLEMENTED_LIMITED','DOCUMENTED_PROCEDURE','NOT_IM
 def _load_json(path):
     if path.is_symlink() or path.stat().st_size > 500_000:
         raise ValueError('unsafe metadata file')
-    return json.loads(path.read_text(encoding='utf-8'))
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def _is_source_repo(root: Path) -> bool:
+    return (root / 'crear_skill_refactor_v2.5.py').is_file() and (root / 'README.md').is_file()
 
 
 def audit_self(root=ROOT):
     root=Path(root).resolve()
     errors=[]
+    is_source = _is_source_repo(root)
     try:
         v=_load_json(root/'VERSION.json');c=_load_json(root/'CAPABILITIES.json')
         ver=v['release_version']; protocol=v['protocol_version']
@@ -36,7 +41,8 @@ def audit_self(root=ROOT):
             errors.append('CANDIDATE_MUST_HAVE_PRERELEASE')
         if not re.fullmatch(r'teseo-v\d+\.\d+',protocol):errors.append('INVALID_PROTOCOL_ID')
         if protocol not in v['guard_compatible_protocols']:errors.append('GUARD_PROTOCOL_NOT_SUPPORTED')
-        for key in ['SKILL.md','README.md']:
+        doc_keys = ['SKILL.md', 'README.md'] if is_source else ['SKILL.md']
+        for key in doc_keys:
             content=(root/key).read_text(encoding='utf-8')
             if f'v{ver}' not in content[:4500]:errors.append('VERSION_MISMATCH_'+key)
         criteria=(root/v['criteria']['file']).read_bytes()
@@ -57,9 +63,10 @@ def audit_self(root=ROOT):
                 p=root/item
                 if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root):
                     errors.append('MISSING_EVIDENCE_FILE_'+code+':'+item)
-        package=(root/'crear_skill_refactor_v2.5.py').read_text(encoding='utf-8')
-        if 'release_version()' not in package or 'VERSION.json' not in package:
-            errors.append('PACKAGER_NOT_VERSION_DRIVEN')
+        if is_source:
+            package=(root/'crear_skill_refactor_v2.5.py').read_text(encoding='utf-8')
+            if 'release_version()' not in package or 'VERSION.json' not in package:
+                errors.append('PACKAGER_NOT_VERSION_DRIVEN')
         runner=(root/'scripts/teseo_runner.py').read_text(encoding='utf-8')
         guard=(root/'scripts/git_guard.py').read_text(encoding='utf-8')
         if "'teseo-v2.5'" not in runner:errors.append('RUNNER_PROTOCOL_MISMATCH')
@@ -129,8 +136,11 @@ def inventory_project(root):
         if p.name=='package.json':
             try:
                 o=_load_json(p)
-                entry['declared_version']=o.get('version')
-                entry['engine_constraints']=o.get('engines',{})
+                if not isinstance(o,dict):
+                    entry['parse_status']='UNVERIFIED'
+                else:
+                    entry['declared_version']=o.get('version')
+                    entry['engine_constraints']=o.get('engines',{}) if isinstance(o.get('engines'),dict) else {}
             except (ValueError,OSError):entry['parse_status']='UNVERIFIED'
         elif p.name=='pyproject.toml':
             try:
@@ -140,8 +150,12 @@ def inventory_project(root):
             else:
                 try:
                     o=tomllib.loads(p.read_text(encoding='utf-8'))
-                    entry['declared_version']=o.get('project',{}).get('version')
-                    entry['python_constraint']=o.get('project',{}).get('requires-python')
+                    proj=o.get('project') if isinstance(o,dict) else None
+                    if not isinstance(proj,dict):
+                        entry['parse_status']='UNVERIFIED'
+                    else:
+                        entry['declared_version']=proj.get('version')
+                        entry['python_constraint']=proj.get('requires-python')
                 except (UnicodeError,ValueError,OSError):entry['parse_status']='UNVERIFIED'
         items.append(entry)
     return {'root':str(root),'source':'STATIC_MANIFEST_EVIDENCE',
@@ -157,10 +171,16 @@ def main():
     ap.add_argument('--project',type=Path)
     a=ap.parse_args()
     if a.self_check:
-        errors=audit_self();print(json.dumps({'result':'PASS' if not errors else 'FAIL','errors':errors},indent=2))
+        errors=audit_self()
+        scope = 'SOURCE_REPO' if _is_source_repo(ROOT) else 'INSTALLED_PACKAGE'
+        print(json.dumps({'result':'PASS' if not errors else 'FAIL','scope':scope,'errors':errors},indent=2))
         if errors:return 2
     if a.project:
-        print(json.dumps(inventory_project(a.project),ensure_ascii=False,indent=2))
+        try:
+            print(json.dumps(inventory_project(a.project),ensure_ascii=False,indent=2))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({'status':'BLOCKED','reason':str(exc)},ensure_ascii=False),file=sys.stderr)
+            return 2
     if not a.self_check and a.project is None:
         ap.error('specify --self-check or --project PATH')
     return 0

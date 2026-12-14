@@ -101,7 +101,13 @@ se detecta igual que en el ledger.
   `PHASE`, `SPRINT`, `STEP`, `GATE`, `EVAL`.
 - Roles: `executor`, `coordinator`, `evaluator`. Un veredicto firmado por un
   `executor` es `VERDICT_NOT_INDEPENDENT`: ése es justamente el hallazgo que
-  el papel existe para evitar.
+  el papel existe para evitar. Para impedir auto-certificaciones desde un mismo
+  script, `teseo_state.py event` rechaza `EVAL_VERDICT` y `role=evaluator`; los
+  veredictos se registran vía `teseo_state.py record-verdict` enlazando
+  `verdictFile` y `verdictSha256` a un archivo externo en el directorio del
+  evaluador. Al validar con `process_trace.py --evaluator-dir <dir>`, se
+  verifica separación de directorios, permisos y SHA-256 (`evaluator_provenance`:
+  `CORROBORATED_EXTERNAL` frente a `SELF_DECLARED_IN_TRACE`).
 - **Toda operación sobre archivos — creación, edición, modificación — se
   declara como `OPER` en el momento de hacerse**, con la pieza a la que
   sirve, la ruta y la ubicación bien formada. Sin pieza o sin estante es
@@ -166,8 +172,19 @@ existir, su `op` debe corresponder al estado y su `stepId` a la pieza),
 python scripts/process_trace.py --trace TRACE-LEDGER.jsonl \
   --inventory INVENTARIO-PIEZAS.jsonl \
   --ledger /control/ledger.jsonl --root <worktree> \
+  --run-state RUN-STATE.json \
+  --evaluator-dir /control-evaluador \
   --catalog references/cataloga-problemas.json
 ```
+
+Además de la cadena y el estante, el validador cruza `RUN-STATE.json`,
+`INVENTARIO-PIEZAS.jsonl` y `TRACE-LEDGER.jsonl`: un cierre (`CLOSED`) con
+pendientes (`CLOSED_WITH_PENDING`), spans abiertos (`CLOSED_WITH_OPEN_SPANS`) o
+sin `EVAL_VERDICT` (`CLOSED_WITHOUT_EVAL_VERDICT`) es `BLOCKED`; fases
+declaradas en el snapshot o inventario que nunca abrieron span `PHASE` en la
+traza (`PHASE_NOT_IN_TRACE`, `INVENTORY_PHASE_NOT_IN_TRACE`), piezas abiertas al
+cerrar (`CLOSED_WITH_OPEN_PIECES`) o piezas `STEP` sin ledger ni eventos `OPER`
+(`UNTRACED_CODE_MUTATIONS`) degradan el resultado a `PARTIAL`.
 
 Salida: `VERIFIED` / `PARTIAL` / `BLOCKED` por parte, con problemas
 `<línea>:<motivo>`. El evaluador lo corre al cierre de cada sprint; el

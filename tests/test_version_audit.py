@@ -21,8 +21,8 @@ class VersionContractTest(unittest.TestCase):
     def test_self_consistency(self):
         self.assertEqual([],version_audit.audit_self())
     def test_metadata_is_prerelease_not_stable(self):
-        # Promovido el 2026-11-29 a release tras la ronda adversarial y la
-        # revalidacion en tres entornos; el protocolo conserva su identidad propia.
+        # Promovido el 2026-12-06 a release estable 2.5.1 tras rondas de
+        # refutacion adversaria, piloto real y validacion Windows/WSL.
         v=json.loads((version_audit.ROOT/'VERSION.json').read_text(encoding='utf-8'))
         self.assertTrue(version_audit.SEMVER.fullmatch(v['release_version']))
         self.assertEqual(v['release_channel'],'release')
@@ -37,20 +37,25 @@ class VersionContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             import shutil
             d=Path(td)
-            for name in ['SKILL.md','README.md','VERSION.json','CAPABILITIES.json','crear_skill_refactor_v2.5.py']:
+            is_src = version_audit._is_source_repo(version_audit.ROOT)
+            base_files = ['SKILL.md','VERSION.json','CAPABILITIES.json'] + (['README.md','crear_skill_refactor_v2.5.py'] if is_src else [])
+            for name in base_files:
                 shutil.copy2(version_audit.ROOT/name,d/name)
             for directory in ['references','scripts','tests']:
                 shutil.copytree(version_audit.ROOT/directory,d/directory)
             # encoding explicito: sin el, un Windows estandar escribe cp1252 y el
-            # auditor (que lee UTF-8) ve un README ilegible en vez de otra version.
-            (d/'README.md').write_text('# Teseo — refactor v0.0.0\n',encoding='utf-8')
-            self.assertIn('VERSION_MISMATCH_README.md',version_audit.audit_self(d))
+            # auditor (que lee UTF-8) ve un documento ilegible en vez de otra version.
+            target_doc = 'README.md' if is_src else 'SKILL.md'
+            (d/target_doc).write_text('# Teseo — refactor v0.0.0\n',encoding='utf-8')
+            self.assertIn(f'VERSION_MISMATCH_{target_doc}',version_audit.audit_self(d))
     def test_self_check_verifies_guard_protocols_by_behaviour(self):
         # Text matching in the source cannot tell what the guard accepts.
         with tempfile.TemporaryDirectory() as td:
             import shutil
             d=Path(td)
-            for name in ['SKILL.md','README.md','VERSION.json','CAPABILITIES.json','crear_skill_refactor_v2.5.py']:
+            is_src = version_audit._is_source_repo(version_audit.ROOT)
+            base_files = ['SKILL.md','VERSION.json','CAPABILITIES.json'] + (['README.md','crear_skill_refactor_v2.5.py'] if is_src else [])
+            for name in base_files:
                 shutil.copy2(version_audit.ROOT/name,d/name)
             for directory in ['references','scripts','tests']:
                 shutil.copytree(version_audit.ROOT/directory,d/directory)
@@ -97,6 +102,16 @@ class VersionContractTest(unittest.TestCase):
                 # tomllib is 3.11+: a missing parser is a reportable gap, not a traceback.
                 self.assertEqual(item['parse_status'],'UNVERIFIED')
                 self.assertIn('3.11',item['parse_reason'])
+    @unittest.skipUnless(version_audit._is_source_repo(version_audit.ROOT), 'packager only exists in source repo')
+    def test_package_ships_every_reference_file(self):
+        # 2.5.0 shipped without references/cataloga-problemas.json, which
+        # SKILL.md, plantillas.md and process_trace.py --catalog rely on.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('teseo_packager',version_audit.ROOT/'crear_skill_refactor_v2.5.py')
+        packager=importlib.util.module_from_spec(spec);spec.loader.exec_module(packager)
+        shipped={p.relative_to(version_audit.ROOT).as_posix() for p in packager.source_files()}
+        refs={p.relative_to(version_audit.ROOT).as_posix() for p in (version_audit.ROOT/'references').iterdir() if p.is_file()}
+        self.assertEqual(set(),refs-shipped)
     def test_semver_rejects_incomplete_version(self):
         self.assertIsNone(version_audit.SEMVER.fullmatch('2.5'))
         self.assertIsNotNone(version_audit.SEMVER.fullmatch('2.5.0-rc.1'))

@@ -510,22 +510,40 @@ def materialise(repo, treeish):
     if not TRUSTED_GIT:
         raise Blocked('TRUSTED_GIT_UNAVAILABLE')
     try:
+        listed = subprocess.run(git_command(repo) + ['ls-tree', '-r', '--name-only', treeish],
+                                capture_output=True, env=git_environment(), check=False, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise Blocked('GIT_TIMEOUT: git ls-tree') from exc
+    if listed.returncode:
+        raise Blocked('git ls-tree failed: ' + listed.stderr.decode('utf-8', 'replace')[:300])
+    temp = Path(tempfile.mkdtemp(prefix='teseo-tree-'))
+    if not listed.stdout.strip():
+        # Empty tree (e.g. greenfield bootstrap with git commit --allow-empty):
+        # git archive would emit only a PAX header and make tarfile.open fail.
+        return temp
+    try:
         process = subprocess.run(git_command(repo) + ['archive', '--format=tar', treeish],
                                  capture_output=True, env=git_environment(), check=False, timeout=GIT_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
+        shutil.rmtree(temp, ignore_errors=True)
         raise Blocked('GIT_TIMEOUT: git archive') from exc
     if process.returncode:
+        shutil.rmtree(temp, ignore_errors=True)
         raise Blocked('git archive failed: ' + process.stderr.decode('utf-8', 'replace')[:300])
-    temp = Path(tempfile.mkdtemp(prefix='teseo-tree-'))
     try:
-        with tarfile.open(fileobj=io.BytesIO(process.stdout)) as archive:
-            for member in archive:
-                path = PurePosixPath(member.name)
-                if not member.isfile() or path.is_absolute() or '..' in path.parts:
-                    continue
-                dest = temp.joinpath(*path.parts)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(archive.extractfile(member).read())
+        if not process.stdout or not any(process.stdout):
+            return temp
+        try:
+            with tarfile.open(fileobj=io.BytesIO(process.stdout)) as archive:
+                for member in archive:
+                    path = PurePosixPath(member.name)
+                    if not member.isfile() or path.is_absolute() or '..' in path.parts:
+                        continue
+                    dest = temp.joinpath(*path.parts)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(archive.extractfile(member).read())
+        except tarfile.TarError as exc:
+            raise Blocked(f'BAD_ARCHIVE: {exc}') from exc
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
@@ -708,8 +726,13 @@ class Graph:
             scripts, self.unimported = self.entrypoints_given, []
         elif tree is not None:
             cache = getattr(self, '_cache', None) or {}
-            scripts = [f for f in tops if f.endswith('.py') and (PurePosixPath(f).name in PY_SCRIPTS
-                       or has_main_guard(f, tree, cache))]
+            py_tops = [f for f in tops if f.endswith('.py')]
+            other_tops = [f for f in tops if not f.endswith('.py')]
+            py_scripts = [f for f in py_tops if PurePosixPath(f).name in PY_SCRIPTS
+                          or has_main_guard(f, tree, cache)]
+            # Only apply the Python __main__ heuristic to Python modules so a lone
+            # helper script never hijacks non-Python entrypoints in mixed repos.
+            scripts = sorted(other_tops + (py_scripts or py_tops)) if other_tops else py_scripts
             # A Python module with no main guard that nothing imports is public API or dead
             # code: it is no user of anything, so it does not dilute the ratios.
             self.unimported = [f for f in tops if f not in scripts]
@@ -834,6 +857,56 @@ class Graph:
             hit |= self.reached_by.get(importer, set())
         return sorted(hit)
 
+    def cycles(self):
+        """Return sorted circular import strongly connected components (Tarjan, iterative O(V+E))."""
+        index_counter = 0
+        index = {}
+        lowlink = {}
+        on_stack = set()
+        stack = []
+        sccs = []
+        nodes = sorted(self.files)
+        for start in nodes:
+            if start in index:
+                continue
+            call_stack = [(start, iter(sorted(self.edges.get(start, ()))))]
+            index[start] = lowlink[start] = index_counter
+            index_counter += 1
+            stack.append(start)
+            on_stack.add(start)
+            while call_stack:
+                v, it = call_stack[-1]
+                try:
+                    w = next(it)
+                    if w not in self.files:
+                        continue
+                    if w not in index:
+                        index[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        stack.append(w)
+                        on_stack.add(w)
+                        call_stack.append((w, iter(sorted(self.edges.get(w, ())))))
+                    elif w in on_stack:
+                        if index[w] < lowlink[v]:
+                            lowlink[v] = index[w]
+                except StopIteration:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[v] < lowlink[parent]:
+                            lowlink[parent] = lowlink[v]
+                    if lowlink[v] == index[v]:
+                        comp = []
+                        while True:
+                            w = stack.pop()
+                            on_stack.remove(w)
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) > 1 or (len(comp) == 1 and comp[0] in self.edges.get(comp[0], ())):
+                            sccs.append(sorted(comp))
+        return sorted(sccs)
+
 
 def unresolved_internals(before, after):
     """(broken, new): project imports at the tip that do not resolve.
@@ -894,6 +967,7 @@ def summary(graph, threshold=KERNEL_THRESHOLD, limitations=LIMITATIONS):
             'resolution': graph.resolution, 'blind_spots': graph.blind_spots,
             'entrypoints': [{'file': f, 'reaches': len(graph.parents[f])} for f in graph.entries],
             'unimported': graph.unimported,
+            'cycles': graph.cycles(),
             'kernel': [{'module': f, 'entrypoints': round(ratio, 3), 'dependents': len(graph.dependents(f))}
                        for f, ratio in graph.kernel(threshold).items()],
             'limitations': limitations}

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from path_policy import CONFINEMENT, read_confined, Denied
@@ -64,9 +65,14 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     root = Path(args.root).resolve()
+    if not root.is_dir():
+        print(json.dumps({"status": "BLOCKED", "reason": "ROOT_NOT_DIRECTORY", "root": str(root)},
+                         ensure_ascii=False), file=sys.stderr)
+        sys.exit(2)
     langs = Counter(); manifests = []; candidates = defaultdict(list); large = []
     assertions = defaultdict(lambda: {"files": 0, "assertions": 0, "liveness": ""})
     files_seen = 0
+    files_analyzed = 0
     for p in walk(root):
         files_seen += 1
         # as_posix(): read_confined validates POSIX components, so a Windows
@@ -80,6 +86,7 @@ def main():
             text = read_confined(root, rel, max_bytes=1_000_000).decode("utf-8", errors="ignore")
         except (OSError, Denied):
             continue
+        files_analyzed += 1
         for cid, rx in PATTERNS.items():
             if rx.search(text): candidates[cid].append(rel)
         rx, liveness = ASSERTIONS.get(p.suffix.lower(), (None, None))
@@ -91,7 +98,8 @@ def main():
                 assertions[lang]["assertions"] += hits
                 assertions[lang]["liveness"] = liveness
     result = {
-        "root": str(root), "files_seen": files_seen, "languages": dict(langs),
+        "status": "UNVERIFIED" if files_analyzed == 0 else "CANDIDATES",
+        "root": str(root), "files_seen": files_seen, "files_analyzed": files_analyzed, "languages": dict(langs),
         "manifests": sorted(manifests), "large_files": sorted(large),
         "candidates": {k: sorted(v) for k, v in sorted(candidates.items())},
         "assertions": {

@@ -181,5 +181,20 @@ class Adversarial(unittest.TestCase):
                      {'version': 'teseo-invariants-v2.5', 'invariants': ['x']}):
             with self.subTest(spec), self.assertRaises(ValueError):
                 verify_invariants.verify(spec, {}, {})
+    def test_strict_critical_blocks_unverified_and_ordered_requires_arrays(self):
+        specs = {'version': 'teseo-invariants-v2.5', 'invariants': [
+            {'id': 'workflow', 'comparator': 'exact', 'critical': True},
+            {'id': 'list_out', 'comparator': 'ordered', 'critical': True},
+        ]}
+        # Missing critical observation becomes BLOCKED under strict_critical=True
+        res = verify_invariants.verify(specs, {'workflow': 'OK'}, {'workflow': 'OK'}, strict_critical=True)
+        self.assertEqual(res['status'], 'BLOCKED')
+        # ordered rejects non-array observations
+        res2 = verify_invariants.verify(specs, {'workflow': 'OK', 'list_out': {'a': 1}}, {'workflow': 'OK', 'list_out': {'a': 1}}, strict_critical=True)
+        self.assertEqual(res2['status'], 'BLOCKED')
+        self.assertEqual(res2['evidence'][1]['reason'], 'ORDERED_REQUIRES_ARRAYS')
+        # zero invariants returns UNVERIFIED (degraded oracle)
+        empty = verify_invariants.verify({'version': 'teseo-invariants-v2.5', 'invariants': []}, {}, {})
+        self.assertEqual(empty['status'], 'UNVERIFIED')
 
 if __name__ == '__main__': unittest.main()

@@ -22,7 +22,8 @@ import sys
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_guard import check_contract, Blocked
-from path_policy import authorized, open_parent_confined, Denied
+from path_policy import (authorized, open_parent_confined, open_or_create_parent_confined,
+                         rmdir_empty_confined, Denied)
 
 try:
     import fcntl
@@ -33,6 +34,7 @@ except ImportError:
 
 MAX_CONTENT = 2_000_000                 # bytes per file, target and payload alike
 MAX_CONTENT_CEILING = 64 * 1024 * 1024  # a contract may move the limit up to here, no further
+DEFAULT_CREATE_MODE = 0o644             # default permission bits for an explicit CREATE step
 LOCK_TIMEOUT = 30  # seconds; a stuck holder must surface, not hang the caller
 BACKUP_NAME = re.compile(r'before-[0-9a-f]{32}')
 DEPENDENCY = re.compile(r'[^/\s]+/[^/\s]+')   # runId/stepId, as recorded in the ledger
@@ -132,9 +134,15 @@ def load_intent(path, run_id):
 
 
 def unmet_dependencies(ledger, required):
-    """Predecessors the intent declares that this ledger does not show as COMMITTED."""
+    """Predecessors the intent declares that this ledger does not show as active COMMITTED.
+
+    A step that was later recovered (RECOVER) is no longer in effect and does
+    not satisfy dependsOn.
+    """
     committed = {(r.get('runId'), r.get('stepId')) for r in ledger if r.get('op') == 'COMMITTED'}
-    return [item for item in required if tuple(item.split('/', 1)) not in committed]
+    recovered = {(r.get('runId'), r.get('stepId')) for r in ledger if r.get('op') == 'RECOVER'}
+    active = committed - recovered
+    return [item for item in required if tuple(item.split('/', 1)) not in active]
 
 
 def read_regular(fd, name, limit=MAX_CONTENT):
@@ -193,6 +201,114 @@ def write_atomic(fd, name, data, mode=None, owner=None):
         except OSError:
             pass
         raise
+
+
+def check_fs_mode_support(fd, mode):
+    """Probe whether this filesystem honors POSIX permission bits before writing PREPARED.
+
+    On filesystems without POSIX metadata (such as WSL drvfs without 'metadata'
+    or FAT/CIFS), fchmod either errors or is a silent no-op (leaving 0o777).
+    Failing here prevents leaving an orphan created file and a stuck PREPARED row.
+    """
+    probe = '.teseo-probe-' + secrets.token_hex(12)
+    pfd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        try:
+            os.fchmod(pfd, mode)
+            actual = stat.S_IMODE(os.fstat(pfd).st_mode)
+        except OSError as exc:
+            raise Blocked('FS_MODE_UNSUPPORTED') from exc
+        if actual != mode:
+            raise Blocked(f'FS_MODE_UNSUPPORTED expected={oct(mode)} actual={oct(actual)}')
+    finally:
+        os.close(pfd)
+        try:
+            os.unlink(probe, dir_fd=fd)
+        except OSError:
+            pass
+
+
+def create_atomic(fd, name, data, mode=DEFAULT_CREATE_MODE):
+    """Create a brand-new regular file inside the pinned directory without overwriting.
+
+    Uses a fsynced temp file + os.link(O_EXCL semantics) where supported, and
+    falls back to O_CREAT|O_EXCL|O_NOFOLLOW on filesystems without hard links.
+    Never overwrites an existing file, never follows symlinks, and cleans up
+    any partial leaf or temp file on failure.
+    """
+    try:
+        os.lstat(name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    else:
+        raise Blocked('TARGET_ALREADY_EXISTS')
+    tmp = '.teseo-' + secrets.token_hex(16)
+    f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    created_direct = False
+    try:
+        with os.fdopen(f, 'wb', closefd=True) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            try:
+                os.fchmod(stream.fileno(), mode)
+                actual_mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
+            except OSError as exc:
+                raise Blocked('FS_MODE_UNSUPPORTED') from exc
+            if actual_mode != mode:
+                raise Blocked(f'FS_MODE_UNSUPPORTED expected={oct(mode)} actual={oct(actual_mode)}')
+        try:
+            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except FileExistsError as exc:
+            raise Blocked('TARGET_ALREADY_EXISTS') from exc
+        except OSError as exc:
+            unsupported = {errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS}
+            if hasattr(errno, 'EOPNOTSUPP'):
+                unsupported.add(errno.EOPNOTSUPP)
+            if exc.errno not in unsupported:
+                raise
+            # Filesystems without hard links (e.g., drvfs/FAT/FUSE): O_CREAT|O_EXCL|O_NOFOLLOW
+            # still refuses any pre-existing file or symlink atomically.
+            try:
+                direct = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                 mode, dir_fd=fd)
+            except FileExistsError as exists_exc:
+                raise Blocked('TARGET_ALREADY_EXISTS') from exists_exc
+            created_direct = True
+            with os.fdopen(direct, 'wb', closefd=True) as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+                try:
+                    os.fchmod(out.fileno(), mode)
+                except OSError as mode_exc:
+                    raise Blocked('FS_MODE_UNSUPPORTED') from mode_exc
+            created_direct = False  # completed cleanly
+        os.fsync(fd)
+    except BaseException:
+        if created_direct:
+            try:
+                os.unlink(name, dir_fd=fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError:
+            pass
+
+
+def parse_create_mode(intent):
+    """Validate optional permission bits for CREATE: owner-readable, no group/other write, no special bits."""
+    if 'mode' not in intent or intent['mode'] is None:
+        return DEFAULT_CREATE_MODE
+    mode = intent['mode']
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        raise Blocked('INVALID_CREATE_MODE')
+    if mode & ~0o755 or not (mode & 0o400):
+        raise Blocked('INVALID_CREATE_MODE')
+    return mode
 
 
 def row_digest(row):
@@ -314,11 +430,15 @@ def load_approvals(state, limit):
     return rows
 
 
-def step_approved(approvals, run_id, step, target, after_hash):
-    """True when the coordinator approved exactly this step: path and content hash included."""
+def step_approved(approvals, run_id, step, target, after_hash, op='WRITE', mode=None):
+    """True when the coordinator approved exactly this step: path, content hash, op and create mode."""
     for row in approvals:
         issued = (row.get('runId'), row.get('stepId'), row.get('target'), row.get('expectedAfterSha256'))
         if issued != (run_id, step, target, after_hash):
+            continue
+        if row.get('op') is not None and row.get('op') != op:
+            continue
+        if op == 'CREATE' and row.get('mode', DEFAULT_CREATE_MODE) != mode:
             continue
         expires = row.get('expiresAt')
         if expires is not None and utc(expires) <= datetime.now(timezone.utc):
@@ -373,19 +493,25 @@ def lock_or_timeout(fd, message):
             time.sleep(0.1)
 
 
-def recover_row(run_id, step, old, target, baseline, after, noop=False):
+def recover_row(run_id, step, old, target, baseline, after, noop=False, removed=False):
     row = {'runId': run_id, 'stepId': step, 'op': 'RECOVER', 'target': target,
            'baselineCommit': baseline, 'expectedBefore': old['expectedBefore'],
            'expectedAfter': after, 'timestamp': now()}
+    if old.get('created'):
+        row['created'] = True
+    if removed:
+        row['removed'] = True
     if noop:
         row['noop'] = True
     return row
 
 
-def run(contract_path, intent_path, content_path=None, recover=False):
+def run(contract_path, intent_path, content_path=None, recover=False, create=False):
+    if recover and create:
+        raise Blocked('CONFLICTING_OPERATIONS')
     c = load_contract(contract_path)
     intent = load_intent(intent_path, c['runId'])
-    op = 'RECOVER' if recover else 'WRITE'
+    op = 'RECOVER' if recover else 'CREATE' if create else 'WRITE'
     if op not in c['authorizedOperations']:
         raise Blocked('OPERATION_NOT_AUTHORIZED')
     target = intent.get('target')
@@ -419,10 +545,17 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             pending = unmet_dependencies(ledger, required)
             if pending:
                 raise Blocked('DEPENDENCY_NOT_MET:' + ','.join(pending))
+        create_mode = None
+        if create:
+            if intent.get('expectedBeforeSha256') is not None:
+                raise Blocked('CREATE_EXPECTS_NO_BEFORE')
+            create_mode = parse_create_mode(intent)
         mine = [r for r in ledger if r.get('runId') == run_id and r.get('stepId') == step]
         previous = [r for r in mine if r.get('op') == 'PREPARED']
         committed = [r for r in mine if r.get('op') == 'COMMITTED']
         recovered = [r for r in mine if r.get('op') == 'RECOVER']
+        if (committed or recovered) and not previous:
+            raise Blocked('STEP_LEDGER_STATE_CORRUPT')
         old = {}
         owner = None
         if recover:
@@ -443,6 +576,8 @@ def run(contract_path, intent_path, content_path=None, recover=False):
             if not committed:
                 raise Blocked('INTERRUPTED_STEP_REQUIRES_RECOVERY')
             if (len(previous) == 1 and len(committed) == 1
+                    and bool(previous[0].get('created')) == bool(create)
+                    and (not create or previous[0].get('mode') == create_mode)
                     and previous[0].get('expectedAfter') == intent.get('expectedAfterSha256')
                     and previous[0]['target'] == target):
                 return {'status': 'ALREADY_APPLIED', 'stepId': step, 'ledgerHead': head}
@@ -451,102 +586,197 @@ def run(contract_path, intent_path, content_path=None, recover=False):
         approval = None
         if not recover and c.get('stepApproval') == 'coordinator':
             # The contract authorizes a scope and an expiry. This additionally binds
-            # the coordinator to one step, one path and one content hash.
+            # the coordinator to one step, one path, one content hash and create mode.
             if not step_approved(load_approvals(state, limit), run_id, step, target,
-                                 intent.get('expectedAfterSha256')):
+                                 intent.get('expectedAfterSha256'), op=op, mode=create_mode):
                 raise Blocked('STEP_NOT_APPROVED')
             approval = 'coordinator'
+        if create:
+            if not content_path:
+                raise Blocked('CONTENT_REQUIRED')
+            payload = Path(content_path)
+            if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > limit:
+                raise Blocked('INVALID_PAYLOAD')
+            data = payload.read_bytes()
+            if len(data) > limit or sha(data) != intent.get('expectedAfterSha256'):
+                raise Blocked('PAYLOAD_HASH_MISMATCH')
+        was_created = bool(old.get('created')) if recover else False
+        worktree_root = Path(c['repository']['refactorWorktree'])
+        created_dirs: list[str] = []
         try:
-            fd, name = open_parent_confined(Path(c['repository']['refactorWorktree']), target)
+            if create:
+                fd, name, created_dirs = open_or_create_parent_confined(worktree_root, target)
+            else:
+                fd, name = open_parent_confined(worktree_root, target)
         except FileNotFoundError as exc:
-            # Only reachable when the target and its directory are both gone.
-            raise Blocked('TARGET_DIRECTORY_MISSING') from exc
-        recreating = False
-        try:
-            before, mode, uid, gid = read_regular(fd, name, limit)
-            expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
-            actual = sha(before) if before is not None else None
-            if recover and actual == old['expectedBefore']:
-                # Crash between PREPARED and the replacement: the file was never
-                # changed. Close the step instead of leaving it interrupted forever.
+            if recover and was_created:
+                # Parent directory was already gone: the created file does not exist.
                 head = append_ledger(state, recover_row(run_id, step, old, target, baseline,
-                                                        old['expectedBefore'], noop=True), head)
+                                                        None, noop=True), head)
                 result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step, 'ledgerHead': head}
                 if warnings:
                     result['warnings'] = warnings
                 return result
-            # A deleted target is still a recovery case: this step replaced a file
-            # that existed. Its metadata comes from the ledger and is never guessed.
-            recreating = recover and before is None
-            if not recreating and expected != actual:
-                raise Blocked('SOURCE_CONTENT_DRIFT')
-            if recover:
-                if not BACKUP_NAME.fullmatch(str(old['backupName'])):
-                    raise Blocked('INVALID_BACKUP_NAME')
-                back = state / old['backupName']
-                if back.is_symlink():
-                    raise Blocked('BACKUP_SYMLINK')
-                data = back.read_bytes()
-                if sha(data) != old['expectedBefore']:
-                    raise Blocked('CORRUPT_BACKUP')
-                mode = old.get('mode')
-                owner = (old.get('uid'), old.get('gid')) if 'uid' in old else None
-                if recreating and mode is None:
-                    raise Blocked('RECOVERY_MODE_UNKNOWN')
-            else:
-                if not content_path:
-                    raise Blocked('CONTENT_REQUIRED')
-                payload = Path(content_path)
-                if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > limit:
-                    raise Blocked('INVALID_PAYLOAD')
-                data = payload.read_bytes()
-                if len(data) > limit or sha(data) != intent.get('expectedAfterSha256'):
-                    raise Blocked('PAYLOAD_HASH_MISMATCH')
-                if before is None:
-                    raise Blocked('NEW_FILES_NOT_SUPPORTED')
-                owner = (uid, gid)
-                backup_name = 'before-' + secrets.token_hex(16)
-                bfd = os.open(state / backup_name,
-                              os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            # Only reachable when the target and its directory are both gone.
+            raise Blocked('TARGET_DIRECTORY_MISSING') from exc
+        except Denied as exc:
+            raise Blocked(str(exc)) from exc
+        except OSError as exc:
+            raise Blocked(f'PARENT_OPEN_FAILED: {exc}') from exc
+        recreating = False
+        removed = False
+        create_prepared = False
+        try:
+            if create:
                 try:
-                    with os.fdopen(bfd, 'wb') as stream:
-                        stream.write(before)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                except BaseException:
-                    # No PREPARED row points at this backup yet: do not leave an orphan.
-                    try:
-                        os.unlink(state / backup_name)
-                    except OSError:
-                        pass
-                    raise
-                head = append_ledger(state, {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
-                                             'target': target, 'expectedBefore': expected,
-                                             'expectedAfter': sha(data), 'backupName': backup_name,
-                                             'segment': c['scope'].get('segment'),
-                                             'dependsOn': required,
-                                             'mode': mode, 'uid': uid, 'gid': gid,
-                                             'baselineCommit': baseline, 'timestamp': now()}, head)
-            write_atomic(fd, name, data, mode, owner)
-            written, written_mode, _, _ = read_regular(fd, name, limit)
-            if sha(written) != sha(data):
-                raise Blocked('POST_WRITE_MISMATCH')
-            if mode is not None and written_mode != mode:
-                raise Blocked('POST_WRITE_MODE_MISMATCH')
-        finally:
+                    os.lstat(name, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise Blocked('TARGET_ALREADY_EXISTS')
+                check_fs_mode_support(fd, create_mode)
+                mode = create_mode
+                expected = None
+                backup_name = None
+                prep_row = {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
+                            'created': True, 'target': target,
+                            'expectedBefore': None,
+                            'expectedAfter': sha(data), 'backupName': None,
+                            'segment': c['scope'].get('segment'),
+                            'dependsOn': required,
+                            'mode': mode,
+                            'baselineCommit': baseline, 'timestamp': now()}
+                if created_dirs:
+                    prep_row['createdDirs'] = created_dirs
+                head = append_ledger(state, prep_row, head)
+                create_prepared = True
+                create_atomic(fd, name, data, mode)
+                written, written_mode, _, _ = read_regular(fd, name, limit)
+                if sha(written) != sha(data):
+                    raise Blocked('POST_WRITE_MISMATCH')
+                if mode is not None and written_mode != mode:
+                    raise Blocked('POST_WRITE_MODE_MISMATCH')
+            else:
+                before, mode, uid, gid = read_regular(fd, name, limit)
+                expected = old['expectedAfter'] if recover else intent.get('expectedBeforeSha256')
+                actual = sha(before) if before is not None else None
+                if recover and was_created:
+                    if before is None:
+                        # Crash between PREPARED and creation: file never appeared.
+                        head = append_ledger(state, recover_row(run_id, step, old, target, baseline,
+                                                                None, noop=True), head)
+                        result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step, 'ledgerHead': head}
+                        if warnings:
+                            result['warnings'] = warnings
+                        return result
+                    if actual != old['expectedAfter']:
+                        raise Blocked('SOURCE_CONTENT_DRIFT')
+                    os.unlink(name, dir_fd=fd)
+                    os.fsync(fd)
+                    removed = True
+                    data = None
+                    mode = old.get('mode')
+                else:
+                    if recover and actual == old['expectedBefore']:
+                        # Crash between PREPARED and the replacement: the file was never
+                        # changed. Close the step instead of leaving it interrupted forever.
+                        head = append_ledger(state, recover_row(run_id, step, old, target, baseline,
+                                                                old['expectedBefore'], noop=True), head)
+                        result = {'status': 'ALREADY_AT_BASELINE', 'stepId': step, 'ledgerHead': head}
+                        if warnings:
+                            result['warnings'] = warnings
+                        return result
+                    # A deleted target is still a recovery case: this step replaced a file
+                    # that existed. Its metadata comes from the ledger and is never guessed.
+                    recreating = recover and before is None
+                    if not recreating and expected != actual:
+                        raise Blocked('SOURCE_CONTENT_DRIFT')
+                    if recover:
+                        if not BACKUP_NAME.fullmatch(str(old['backupName'])):
+                            raise Blocked('INVALID_BACKUP_NAME')
+                        back = state / old['backupName']
+                        if back.is_symlink():
+                            raise Blocked('BACKUP_SYMLINK')
+                        data = back.read_bytes()
+                        if sha(data) != old['expectedBefore']:
+                            raise Blocked('CORRUPT_BACKUP')
+                        mode = old.get('mode')
+                        owner = (old.get('uid'), old.get('gid')) if 'uid' in old else None
+                        if recreating and mode is None:
+                            raise Blocked('RECOVERY_MODE_UNKNOWN')
+                    else:
+                        if not content_path:
+                            raise Blocked('CONTENT_REQUIRED')
+                        payload = Path(content_path)
+                        if payload.is_symlink() or not payload.is_file() or payload.stat().st_size > limit:
+                            raise Blocked('INVALID_PAYLOAD')
+                        data = payload.read_bytes()
+                        if len(data) > limit or sha(data) != intent.get('expectedAfterSha256'):
+                            raise Blocked('PAYLOAD_HASH_MISMATCH')
+                        if before is None:
+                            raise Blocked('NEW_FILES_NOT_SUPPORTED')
+                        owner = (uid, gid)
+                        backup_name = 'before-' + secrets.token_hex(16)
+                        bfd = os.open(state / backup_name,
+                                      os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+                        try:
+                            with os.fdopen(bfd, 'wb') as stream:
+                                stream.write(before)
+                                stream.flush()
+                                os.fsync(stream.fileno())
+                        except BaseException:
+                            # No PREPARED row points at this backup yet: do not leave an orphan.
+                            try:
+                                os.unlink(state / backup_name)
+                            except OSError:
+                                pass
+                            raise
+                        head = append_ledger(state, {'runId': run_id, 'stepId': step, 'op': 'PREPARED',
+                                                     'target': target, 'expectedBefore': expected,
+                                                     'expectedAfter': sha(data), 'backupName': backup_name,
+                                                     'segment': c['scope'].get('segment'),
+                                                     'dependsOn': required,
+                                                     'mode': mode, 'uid': uid, 'gid': gid,
+                                                     'baselineCommit': baseline, 'timestamp': now()}, head)
+                    write_atomic(fd, name, data, mode, owner)
+                    written, written_mode, _, _ = read_regular(fd, name, limit)
+                    if sha(written) != sha(data):
+                        raise Blocked('POST_WRITE_MISMATCH')
+                    if mode is not None and written_mode != mode:
+                        raise Blocked('POST_WRITE_MODE_MISMATCH')
+        except BaseException:
             os.close(fd)
+            if create and not create_prepared and created_dirs:
+                rmdir_empty_confined(worktree_root, created_dirs)
+            raise
+        else:
+            os.close(fd)
+        if removed and old.get('createdDirs'):
+            rmdir_empty_confined(worktree_root, old['createdDirs'])
         check_contract(c, 'postflight', target)
-        row = {'runId': run_id, 'stepId': step, 'op': 'RECOVER' if recover else 'COMMITTED',
-               'target': target, 'segment': c['scope'].get('segment'),
-               'baselineCommit': baseline, 'expectedBefore': expected, 'expectedAfter': sha(data),
-               'mode': mode, 'timestamp': now()}
-        if not recover:
-            row['backupName'] = backup_name
+        if removed:
+            row = recover_row(run_id, step, old, target, baseline, None, removed=True)
+            row['segment'] = c['scope'].get('segment')
+            row['mode'] = mode
+        else:
+            row = {'runId': run_id, 'stepId': step, 'op': 'RECOVER' if recover else 'COMMITTED',
+                   'target': target, 'segment': c['scope'].get('segment'),
+                   'baselineCommit': baseline, 'expectedBefore': expected, 'expectedAfter': sha(data),
+                   'mode': mode, 'timestamp': now()}
+            if create:
+                row['created'] = True
+                row['backupName'] = None
+            elif not recover:
+                row['backupName'] = backup_name
         head = append_ledger(state, row, head)
         result = {'status': 'RECOVERED' if recover else 'APPLIED', 'stepId': step,
-                  'target': target, 'sha256': sha(data), 'ledgerHead': head}
+                  'target': target, 'sha256': None if removed else sha(data), 'ledgerHead': head}
+        if create:
+            result['created'] = True
         if recreating:
             result['recreated'] = True
+        if removed:
+            result['removed'] = True
         if approval:
             result['approval'] = approval
         if warnings:
@@ -561,13 +791,15 @@ def run(contract_path, intent_path, content_path=None, recover=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('operation', choices=['write', 'recover'])
+    ap.add_argument('operation', choices=['write', 'create', 'recover'])
     ap.add_argument('--contract', required=True)
     ap.add_argument('--intent', required=True)
     ap.add_argument('--content-file')
     args = ap.parse_args()
     try:
-        result = run(args.contract, args.intent, args.content_file, args.operation == 'recover')
+        result = run(args.contract, args.intent, args.content_file,
+                     recover=(args.operation == 'recover'),
+                     create=(args.operation == 'create'))
     except (Blocked, Denied, KeyError, ValueError, TypeError, AttributeError, OSError,
             subprocess.SubprocessError, RecursionError) as e:
         print(json.dumps({'status': 'BLOCKED', 'reason': str(e)}), file=sys.stderr)

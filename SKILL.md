@@ -14,12 +14,12 @@ description: >
   contrato; se clasifican y documentan, pero no se ejecutan como refactor puro.
 ---
 
-# Refactorización de codebase (protocolo de Teseo) — v2.5.0
+# Refactorización de codebase (protocolo de Teseo) — v2.5.2
 
 ## Identidad de version, propósito y release
 
-La fuente canónica del release es `VERSION.json` (`2.5.0`, release
-sin publicar como versión estable); el esquema de protocolo del runner es
+La fuente canónica del release es `VERSION.json` (`2.5.2`, versión estable
+publicada); el esquema de protocolo del runner es
 `teseo-v2.5` y es **independiente** de la versión de la distribución.
 Los 77 criterios se custodian por SHA-256 y cuenta, no por una promesa de
 77 transformadores automáticos. `CAPABILITIES.json` es el inventario
@@ -88,15 +88,26 @@ La v2.5 añade `references/gobernanza-v2.5.md` y herramientas ejecutables
 acotadas. La gobernanza real no nace de escribir reglas: antes de cada cambio
 se verifica identidad Git, ámbito de archivo, autorización con caducidad,
 preimagen y postimagen. Se emplea `scripts/path_policy.py` para detectar
-symlinks/rutas fuera de alcance; `scripts/teseo_runner.py` sólo permite reemplazo
-atómico/recuperación de archivos existentes bajo contrato confiable externo.
-Cuando el entorno no permita enforcement verificable, **BLOCKED**: no habilitar
-escrituras directas como atajo.
+symlinks/rutas fuera de alcance; `scripts/teseo_runner.py` permite reemplazo
+atómico/recuperación de archivos existentes (`WRITE`) y creación exclusiva
+opt-in de archivos nuevos (`CREATE`, cuando el contrato la autoriza
+explícitamente) bajo contrato confiable externo; `scripts/teseo_state.py`
+gestiona la escritura validada de traza, inventario, snapshot, avance de
+contrato y espejo sin scripts ad-hoc. Cuando el entorno no permita enforcement
+verificable, **BLOCKED**: no habilitar escrituras directas como atajo. Única
+excepción: el modo `CUSTODIA_GIT_AUTORIZADA` de `references/adopcion-y-estado.md`
+§6.5, que sólo abre el titular por escrito, declara las garantías no provistas y
+cuyo veredicto no pasa de `PARTIAL`.
 
 Fuera de un host POSIX (Linux, macOS, WSL) el runner y el guard responden
 `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`), no degradan. El
 descubrimiento (`discover.py`, `environment_probe.py`) sí funciona y declara en
-`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles.
+`confinement`/`limitations` que lee con comprobaciones de ruta, más débiles; la
+traza y el inventario también se registran y validan fuera de POSIX
+(`teseo_state.py`, `process_trace.py`) con `confinement: PATH_CHECKS`. Con un
+proyecto nativo de Windows mide primero el preflight de
+`references/adopcion-y-estado.md` §6: qué corre en cada lado y si la compuerta
+puede lanzar el oráculo del proyecto.
 
 La inspección pasiva no debe ejecutar ejecutables encontrados en `PATH`, hooks,
 fsmonitor, filtros o scripts del proyecto. El guard neutraliza los filtros que el
@@ -107,10 +118,41 @@ verifica por contratos explícitos mediante `scripts/verify_invariants.py`;
 de `scripts/evidence_graph.py` requieren fuente/hash, pero no prueban causalidad.
 
 **No confundir el alcance implementado:** la primitiva v2.5 cubre archivos
-regulares existentes en POSIX y recuperación de su contenido. No provee
-transacciones multiarchivo, aislamiento de todos los procesos, recuperación
-de efectos externos ni coordinación distribuida. Los demás flujos siguen
-sujetos a aprobación, simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
+regulares existentes (`WRITE`), creación opt-in exclusiva (`CREATE`) y su
+recuperación en POSIX. No provee transacciones multiarchivo, aislamiento de
+todos los procesos, recuperación de efectos externos ni coordinación
+distribuida. Los demás flujos siguen sujetos a aprobación,
+simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`.
+
+## Quinto mandato v2.5.1: paridad de modos, oráculo degradado y redacción
+
+Lecciones de auditorías reales (procedimiento en
+`references/paridad-de-modos-y-redaccion.md`, acompañado en este candidato por
+el soporte opt-in `CREATE`, `scripts/teseo_state.py` y el endurecimiento de
+traza y compuerta para greenfield). Detalle y ejemplos en
+`references/paridad-de-modos-y-redaccion.md`.
+
+- **Paridad de modos y canales:** un mismo contrato rige el modo real y sus
+  modos secundarios (`--dry-run`, `--impact`, archivo suelto, lote) y todos sus
+  canales (CLI, API, MCP, UI). Un ensayo no puede aceptar lo que el modo real
+  rechaza. El golden master congela cada pareja de modo y canal.
+- **Oráculo degradado:** «éxito con cero elementos comprobados» es
+  `UNVERIFIED`, no `VERIFIED`. Sin oráculo se declara `ORACLE_UNAVAILABLE`; con
+  él, prevalece sobre la heurística.
+- **Comprobar antes de corregir:** una divergencia que está documentada y
+  fijada por un test es contrato. Se corrige el observador (script de
+  auditoría, comparador), no el sistema.
+- **Alcance de la verificación:** tests acotados al paso mientras se itera;
+  la batería completa al cerrar el lote o cuando el dueño lo pida. Inspecciona
+  el plan de las herramientas que eligen tests antes de lanzarlas, porque
+  pueden escalar en silencio a la suite completa.
+- **Solo sobre copias:** onboarding, migraciones y barridos que ejecutan el
+  sistema corren sobre una copia sin remoto o un sandbox, nunca sobre el original.
+- **Redacción:** los entregables de auditoría y reporte tienen Alcance,
+  Hallazgos, Evidencia y Riesgos y remediación; cada afirmación lleva su
+  marcador (Observado, Inferencia, Propuesta, Decisión, Sin verificar); cada
+  hallazgo trae reproducción, causa, corrección, test y riesgo residual. Una
+  puntuación de calidad automática no mide forma ni riqueza.
 
 ## Líneas rojas (no negociables)
 
@@ -157,6 +199,79 @@ sujetos a aprobación, simulación/aislamiento y resultado `PARTIAL` o `BLOCKED`
     clean, rebase, push --force, reemplazo de refs, borrado de worktrees, etc.
 21. **Las cartas Git son medios, no objetivos:** todo diagnóstico requiere
     hipótesis, prueba falsable, evidencia e incertidumbre explícita.
+22. **Repositorio limpio antes de refactorizar:** antes de abrir el refactor,
+    el árbol debe pasar `git_guard.py inspect --repo <worktree> --require-clean`
+    sin cambios pendientes ni archivos sin rastrear (`REPO_NOT_CLEAN` → `BLOCKED`).
+23. **Configuración, origen de base de datos, variables de entorno y arranque verificados:**
+    entender qué pide el repositorio (`.env.example`, config, BD/migraciones) y
+    correr `environment_probe.py --check-safe-env` **antes y después del refactor**
+    (sin exponer secretos). Jamás ejecutar contra entornos o bases de datos de
+    producción/remotas sin aislamiento (`BLOCKED_PRODUCTION_OR_REMOTE_TARGET`).
+    Al terminar el refactor, comprobar que las configuraciones siguen cumpliendo
+    y verificar el **arranque mínimo** buscando primero en el código/repo si
+    existe una fuente local de datos o semilla; si falta configuración requerida
+    (`INCOMPLETE_CONFIG_ASK_OWNER`) o hay ambigüedad de arranque, **preguntar
+    al titular qué hacer** antes de asumir o inventar credenciales/entornos.
+24. **Contratos productor ↔ consumidor y contenido web real (nunca "200 porque sí"):**
+    antes y después del refactor verificar de lado a lado con `scripts/contract_check.py`
+    la cadena completa (*frontend/formulario → payload → endpoint → controlador/lógica
+    → persistencia BD → API `200` y confirmación*). En navegación web, una
+    petición `GET` debe devolver `200`, el contenido HTML referente al HTML
+    original y recursos referenciados válidos sin errores `400`/`500` al consumir
+    en frontend.
+25. **Manifiesto obligatorio de piezas en desuso (`UNUSED`):** todo archivo que
+    quede sin uso tras un refactor debe registrarse en `INVENTARIO-PIEZAS.jsonl`
+    (`kind: "UNUSED"`) declarando `what` (qué es), `purpose` (para qué sirve),
+    `usedFor` (para qué se utilizó), `whyObsolete` (por qué quedó desactualizado)
+    y `action` (`ELIMINAR`, `CONSERVAR` o `ARCHIVAR`).
+26. **Máquinas de estados estrictas y presupuesto de contexto:** respetar las
+    transiciones válidas en `RUN-STATE`, inventario y spans (un run `CLOSED` es
+    terminal; `RECOVERED` exige nuevo `stepId`), y rehidratar con
+    `teseo_state.py brief --max-bytes` para nunca desbordar el presupuesto de
+    contexto cargando trazas o logs completos.
+27. **Paridad estricta FE ↔ BE de formularios, esquemas y tipado:** los campos,
+    esquemas (`formSchema`, `requestSchema`, `responseSchema`, `consumerExpectedFields`),
+    tipado estricto (`boolean != integer`, `float != integer`), configuraciones y
+    variables de entorno deben coincidir en ambos lados sin campos no declarados
+    ni divergencias de tipo (`scripts/workflow_check.py`).
+28. **Catálogo obligatorio de servicios internos y externos:** todo servicio
+    (API/servidor interno o externo) que participe en un flujo debe declararse
+    explícitamente en `services[]` (cero servicios fantasma). Todo servicio
+    `external` exige `isolationPolicy` (mock/sandbox/stub) y no se invoca en
+    vivo sin autorización explícita.
+29. **Declaración explícita de permitido, prohibido y deuda técnica:** declarar
+    en `governance` qué está permitido (`permitted[]`), qué está prohibido
+    (`prohibited[]`) y qué deuda técnica conocida queda registrada
+    (`technicalDebt[]` con `id`, `area`, `description`, `impact`, `mitigationPlan`).
+30. **Verificación agéntica `browser-use` E2E y captura obligatoria de errores de consola:**
+    en flujos interactivos web (`requiresBrowserE2E: true`), validar con
+    navegador real (jamás sustituir por `curl`) activando captura de consola y
+    red (`consoleCaptureEnabled: true`, `networkCaptureEnabled: true`). Cualquier
+    error de consola (`consoleErrors`), excepción de página (`pageErrors`),
+    petición fallida (`4xx`/`5xx`) o aserción DOM rota bloquea (`BLOCKED`) hasta
+    corregirse.
+31. **Compuerta de recursos faltantes (`RESOURCE_MISSING_ASK_PERMISSION`):**
+    si falta una herramienta, runtime, librería o recurso necesario (p. ej.
+    `browser-use`, Playwright, navegador, fixture o variable requerida), detener
+    la ejecución, declararlo explícitamente y **pedir permiso al dueño** para
+    obtenerlo/instalarlo o para que el dueño lo provea. Prohibido auto-instalar
+    en silencio o fingir `VERIFIED`.
+32. **Registro multi-flujo de lógica de negocio y alineación ISO/IEC 25010:**
+    registrar y reproducir todos los flujos de negocio del sistema/workspace
+    (`workflows[]` con precondiciones, aislamiento entre flujos y estado final
+    esperado) y alinear operativamente todo el ciclo de vida (Fases 0A–5,
+    greenfield y brownfield) con las características de calidad de **ISO/IEC 25010**
+    (Mantenibilidad: Modularidad, Reusabilidad, Analizabilidad, Modificabilidad,
+    Testabilidad; más Adecuación Funcional, Fiabilidad, Compatibilidad y Seguridad),
+    sin afirmar certificación ISO acreditada. Ver `references/flujos-iso-y-browser.md`.
+33. **Correlación de pruebas por grafo y ejecución acotada:** toda prueba debe
+    estar mapeada en un grafo (`scripts/test_map.py`, esquema `teseo-test-graph-v1`)
+    con su dominio (`frontend`, `backend`, `service`, `integration`, `e2e`),
+    componente, `serviceId` y archivos cubiertos (`covers[]`). Prohibido
+    construir y ejecutar toda la suite a ciegas en cada paso: seleccionar
+    únicamente el subconjunto correlacionado al cambio (`test_map.py select`) y
+    reportar como `UNVERIFIED`/`PARTIAL` cualquier archivo modificado sin prueba
+    correlacionada.
 
 ## Clasificación obligatoria del cambio (v2.3)
 
@@ -281,6 +396,10 @@ Primero comprender, luego congelar:
 - Congela C(P) sólo para flujos GREEN y E₀ sólo para dimensiones activas.
 - Captura outputs por canal aplicable: protocolo/API/CLI/UI/eventos/archivos/
   estado durable/integraciones, según lo que el sistema realmente exponga.
+- Captura también cada modo de la operación (ensayo, impacto, archivo suelto,
+  lote): una entrada que el modo real rechaza se congela como caso de cada
+  modo. Registra cuántos elementos comprobó cada ejecución; un baseline con
+  cero comprobados no congela C(P). Ver `references/paridad-de-modos-y-redaccion.md`.
 - Identifica nondeterminismo y define comparadores explícitos; ver paridad.md.
 - Aserciones del código: clasifícalas en contrato, invariante y test. Las de
   contrato se congelan como error observable; las de invariante no se quitan ni
@@ -304,7 +423,7 @@ rollback de código + recuperación de estado externo cuando aplique. Presenta e
 
 ### Fase 4 — Ejecución incremental
 Por paso: rehidrata contrato, verifica identidad y scope con el runner confiable del entorno (para sustituciones acotadas existe `teseo_runner.py`); registra pre-state (git/hash + E₀ activo), ejecuta el cambio mínimo en worktree autorizado,
-corre paridad y smoke test, vuelve a medir E/Q, audita archivos alterados y actualiza changelog/ledger. **Si una
+corre paridad y smoke test (acotados al paso; la batería completa al cerrar el lote o a petición del dueño), vuelve a medir E/Q, audita archivos alterados y actualiza changelog/ledger. **Si una
 dimensión activa de E cambia sin autorización, el paso falla aunque los tests
 pasen.** Si C rompe paridad: detén el cambio, diagnostica con Git y revierte exclusivamente las modificaciones atribuibles al paso y autorizadas; nunca uses `reset --hard`/`clean` como recuperación automática. Nunca actualices el golden
 master para hacer verde el cambio.
@@ -345,7 +464,22 @@ selecciona los flujos dorados exactos que debe correr la compuerta
 (`references/telemetria-runtime.md`). La memoria del run — contrato, ledger,
 traza, inventario y el snapshot `RUN-STATE.json` — se valida con
 `scripts/process_trace.py` al rehidratar; el onboarding en proyectos nuevos y
-existentes está en `references/adopcion-y-estado.md`.
+existentes está en `references/adopcion-y-estado.md`. Para evitar saturación de
+contexto en proyectos grandes, `scripts/teseo_state.py` soporta cortes de
+referencia (`checkpoint`) y memoria modular por dominio (`memory-add` /
+`memory-read --max-bytes`). Las 10 claves obligatorias de cumplimiento
+(`DISPOSE`, `BIG_O`, `ACOTAMIENTO`, `PARIDAD_DE_CONTRATOS`, `AISLAMIENTO`,
+`EVIDENCIA_Y_PERMISO`, modelo matemático de conjuntos/grafos con aciclicidad y
+correlación de campos en `scripts/correlation_graph.py` e `impact_graph.py`,
+`ACID_SAGA_Y_SANIDAD` con `scripts/saga_runner.py`,
+`MAQUINA_DE_ESTADOS_Y_CERO_DATA_OSCURA`, y
+`REFUTACION_ADVERSARIA_SINERGIA_Y_TRASPASO`) están canonizadas en
+`references/claves-obligatorias.md`. Todos los scripts pueden invocarse desde
+un único punto de entrada (`scripts/teseo.py <comando>`, incluyendo `profile
+--profile lightweight|standard|strict`, `doctor --repo <dir>` con veredicto
+separado de `technicalParity` y `custodyLevel`, y `schemas`). El vocabulario
+semántico, códigos de salida (`0/1/2`) y registro de esquemas `teseo-*-v*`
+están canonizados en `references/contrato-semantico.md` y `scripts/teseo_vocab.py`.
 
 ### Fase 5 — Reporte y arquitectura AS-BUILT
 Entrega conteos, cobertura, paridad, no-regresión, drift operacional,
@@ -356,17 +490,29 @@ diagramas relevantes del AS-IS y delta explícito. En refactor puro, caminos
 externamente observables se conservan; cambios internos se rastrean
 AS-IS → paso → AS-BUILT.
 
+Los entregables de auditoría y el reporte siguen la forma y los marcadores
+epistémicos de `references/paridad-de-modos-y-redaccion.md` §6: Alcance,
+Hallazgos, Evidencia y Riesgos y remediación; frases completas y cifras
+concretas; lo no verificado se dice. Cada `VERIFIED` declara su alcance y el
+oráculo que lo sostuvo.
+
 ## Gating de permisos Git (obligatorio)
 - **READ:** status, log, show, diff, blame, rev-parse, merge-base, reflog show,
   worktree list; permitido en contexto ya autorizado, con límites de salida. Los
   comandos que pintan un parche llevan `--no-ext-diff --no-textconv`: un diff
   ejecuta los drivers configurados en el repo analizado.
 - **PREPARE:** worktree add, branch nueva, commit de cambios verificados;
-  requiere alcance/plan aprobado y preflight/postflight por runner.
+  requiere alcance/plan aprobado y preflight/postflight por runner. En
+  `CUSTODIA_GIT_AUTORIZADA`, preflight y postflight con `git status --porcelain`
+  y el diff contra el alcance.
 - **DIAGNOSE:** bisect, cherry-pick -n, restore temporal y pruebas históricas:
   sólo en zona diagnóstica aislada con plan y sin tocar el baseline.
 - **PROTECTED:** switch/checkout del original, reset --hard, clean -fd,
-  rebase, force push, ref changes, eliminar worktrees: nunca automático.
+  rebase, force push, ref changes, eliminar worktrees/ramas: nunca automático.
+  Al cerrar un ciclo de N ramas/worktrees para promover a `main`, usar
+  `scripts/branch_lifecycle.py` (`plan-promote` en dry-run primero;
+  `execute-promote` y `next-cycle` solo con autorización explícita del dueño)
+  para sellar el `promotionId` y el linaje completo antes de retirar ramas.
 - **EXTERNAL:** push, publicación, escrituras en servicios/DB externos:
   requieren autorización separada y controles específicos.
 
