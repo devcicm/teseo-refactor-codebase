@@ -1,8 +1,8 @@
-# Teseo — Refactor Codebase Skill v2.5.1
+# Teseo — Refactor Codebase Skill v2.5.2
 
 Skill de **refactorización incremental con trazabilidad y comprobación de contratos**, fundamentada en el barco de Teseo. Independiente del lenguaje, framework, base de datos o sistema operativo analizado.
 
-## Evolución v2.5.1 (release estable)
+## Evolución v2.5.2 (release estable)
 
 El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5, OBJ 5) se conserva sin renumeraciones. V2.5 agrega guardas ejecutables de alcance e integridad, pero **no implementa automáticamente los 77 criterios como transformaciones**.
 
@@ -23,20 +23,23 @@ El catálogo **77 criterios originales** (N 10, D 6, FE 24, BE 22, ALG 5, RES 5,
 
 ## Contrato verificable de versión y propósito
 
-- **Release estable actual:** `2.5.1`, fuente única `VERSION.json`. Promovido desde `2.5.1-rc.1` tras la autorización explícita del titular, rondas de refutación adversaria/sinergia, piloto en campo sobre ANS con evaluador externo y verificación de `271` pruebas en Windows y WSL; conserva el protocolo `teseo-v2.5` y el catálogo inmutable de 77 criterios.
-- **Release estable anterior:** `2.5.0`. Promovido desde `2.5.0-rc.2` tras la ronda adversarial del 2026-11-29 (65 hallazgos, 46 corregidos) y la revalidación en tres entornos. `rc.1` y `rc.2` quedan como historial; sus artefactos no se sobrescriben.
+- **Release estable actual:** `2.5.2`, fuente única `VERSION.json`. Consolida el CLI unificado (`scripts/teseo.py` con perfiles `lightweight|standard|strict`, `doctor` de 2 ejes y `schemas`), el contrato semántico único (`scripts/teseo_vocab.py` + `references/contrato-semantico.md`), el gestor de ciclos de ramas/worktrees y guardia de puertos/PIDs zombi (`scripts/branch_lifecycle.py`), y las auditorías pasivas de migraciones y seguridad/SBOM/SLO; conserva el protocolo `teseo-v2.5` y el catálogo inmutable de 77 criterios.
+- **Releases estables anteriores:** `2.5.1` y `2.5.0`. Promovidos tras rondas de refutación adversaria, piloto en campo y revalidación multiplataforma. Sus tags y artefactos no se sobrescriben.
 - **Protocolo:** `teseo-v2.5` (no debe confundirse con versión de producto). El guard es compatible con contratos heredados `teseo-v2.4` y nuevos `teseo-v2.5`; el runner sólo acepta `teseo-v2.5`.
 - **Catálogo:** 77 criterios documentados; no se afirman 77 automatizadores.
 - **Capacidades reales:** `CAPABILITIES.json` separa implementado/probado, implementado limitado, documentación y pendiente.
 - **Proyectos refactorizados:** la compuerta **Version-Purpose-Compatibility** separa promesas, implementación demostrada, versión declarada, resuelta y rango compatible. Ver `references/versionado-y-proposito.md`.
 
-## Plataformas y requisitos
+## Plataformas y matriz de Sistemas Operativos
 
 - **Python ≥ 3.9**, sólo biblioteca estándar (`pyproject.toml` requiere 3.11+; antes se reporta como no analizado, sin fallar).
-- **`teseo_runner.py` y `git_guard.py`:** host POSIX (Linux, macOS, WSL) con git en `/usr/bin/git`, versión ≥ 2.31. En otros hosts responden `BLOCKED` (`UNSUPPORTED_PLATFORM`, `TRUSTED_GIT_UNAVAILABLE`); no degradan en silencio.
-- **`discover.py` y `environment_probe.py`:** multiplataforma. Fuera de POSIX leen con comprobaciones de ruta, más débiles, y lo declaran en `confinement`/`limitations`.
-- Los tests que necesitan POSIX se omiten **con motivo** en los demás hosts.
-- **Proyecto nativo de Windows:** antes de escribir, mide la partición (`references/adopcion-y-estado.md` §6): qué corre en cada lado y si la compuerta puede lanzar el oráculo del proyecto. Sin vía particionada, escribir sin runner sólo procede bajo el modo `CUSTODIA_GIT_AUTORIZADA`, que abre el titular por escrito y cuyo veredicto no pasa de `PARTIAL`.
+- **Verificación de entorno y codificación:** `python scripts/teseo.py doctor --repo <ruta>` evalúa automáticamente el SO, el perfil UTF-8 (`environment_probe.py -> encoding_and_os`), la **paridad técnica (`technicalParity`)** y el **nivel de custodia (`custodyLevel`)** por separado.
+
+| Sistema Operativo | Nivel de Custodia (`custodyLevel`) | Mecanismo (`confinement`) | Qué opera de forma nativa | Notas operativas |
+| :--- | :--- | :--- | :--- | :--- |
+| **Linux / WSL2 (Ubuntu, Debian, etc.)** | `POSIX_FULL` | `POSIX_LOCK_DIRFD` / `POSIX_DIRFD` | **100% del protocolo:** `teseo_runner.py` (`WRITE`/`CREATE`/`RECOVER` con `O_NOFOLLOW` + `dir_fd` + `flock`), `git_guard.py` (`/usr/bin/git`), `worktree_guard.py`, `sandbox_check.py`, `branch_lifecycle.py` (incluye `check-ports` y `os.kill(pid,0)`), y todos los auditores/grafos. | Entorno recomendado para confinamiento OS completo. Nunca guardar `stateDir` en `/mnt/c` ni `/tmp`. |
+| **macOS (POSIX)** | `POSIX_FULL` | `POSIX_LOCK_DIRFD` / `POSIX_DIRFD` | **100% del protocolo** (mismas garantías POSIX con `/usr/bin/git` ≥ 2.31 y `fcntl.flock`). | Evitar symlinks en worktrees/stateDir; usar rutas duraderas locales. |
+| **Windows nativo (PowerShell 5.1 / 7)** | `WINDOWS_PARTIAL` | `PATH_CHECKS` / `WINDOWS_CUSTODIA_GIT_AUTORIZADA` | `teseo.py`, `discover.py`, `environment_probe.py` (UTF-8), `teseo_state.py` (con `--refs-file` PowerShell-safe), `process_trace.py --state-dir`, `git_guard.py windows-custody`, `branch_lifecycle.py` (`check-ports` + `OpenProcess` Windows), `impact_graph`, `correlation_graph`, `test_map`, `contract_*`, `workflow_check`, `state_snapshot`, `saga_runner`, `migration_audit`, `security_slo_audit`, `sdlc_audit`. | `teseo_runner.py` y `git_guard.py inspect` responden `BLOCKED` honestamente (sin degradar en silencio). Usar **vía particionada WSL2 + Windows** para confinamiento completo, o `CUSTODIA_GIT_AUTORIZADA` (techo `PARTIAL`). Nunca usar `%TEMP%` para `stateDir`. |
 
 ## Estructura
 

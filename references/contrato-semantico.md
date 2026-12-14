@@ -65,6 +65,8 @@ Todo contrato JSON del ecosistema Teseo declara su `version` canónica:
 | Plan SAGA declarativo | `teseo-saga-plan-v1` | `saga_runner.py` |
 | Presupuesto SLO/SLI | `teseo-slo-spec-v1` | `security_slo_audit.py` |
 
-## 6. Convención CLI Unificada
+## 6. Convención CLI Unificada y Matriz de Sistemas Operativos
 - Punto de entrada único: `scripts/teseo.py <comando> [args...]`.
 - Flag canónico de repositorio: `--repo` (con alias `--root` / `--project` conservados por compatibilidad en los scripts individuales).
+- **Linux / macOS / WSL2 (POSIX):** `custodyLevel = POSIX_FULL`, `confinement = POSIX_LOCK_DIRFD` (`O_NOFOLLOW`, `dir_fd`, `flock`, `/usr/bin/git`).
+- **Windows nativo:** `custodyLevel = WINDOWS_PARTIAL`, `confinement = PATH_CHECKS` / `WINDOWS_CUSTODIA_GIT_AUTORIZADA` (`git_guard.py windows-custody`, `--refs-file` para PowerShell 5.1, `branch_lifecycle.py check-ports` con `OpenProcess`). Para confinamiento completo en Windows, operar por vía particionada WSL2 + Windows.
