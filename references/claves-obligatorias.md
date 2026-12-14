@@ -50,6 +50,7 @@ Las siguientes 10 claves definen criterios obligatorios que **SI O SI** deben cu
 - Auditoria pasiva de entorno y BD (`scripts/environment_probe.py --check-safe-env`): jamas operar contra produccion ni filtrar secretos/credenciales.
 - Todo servicio `external` o `category="cloud"` exige `isolationPolicy` obligatoria (`mock`/`sandbox`/`stub`/`local-emulator`) y bloquea llamadas vivas sin permiso.
 - Estado del run (traza, inventario, `RUN-STATE`) en ruta duradera (nunca `%TEMP%` ni `/mnt/c` en WSL); snapshot/diff/restore de SQLite local en modo solo lectura (`scripts/state_snapshot.py`).
+- **Ciclo de vida, promocion y saneamiento de ramas/worktrees (`scripts/branch_lifecycle.py`):** toda ola de N ramas/worktrees (`branch-1..N`) pertenece a un `cycleId` y `promotionId` numerado. Al promover la rama ganadora verificada a `main`, se conserva el linaje completo (SHAs + resumen de todas las N ramas) en el commit `--no-ff`, tag anotado y manifiesto de promocion, se eliminan las ramas/worktrees temporales del ciclo cerrado y se abre el siguiente ciclo (`next-cycle`) en un worktree aislado limpio desde `main`.
 
 ---
 

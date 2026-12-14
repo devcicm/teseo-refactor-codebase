@@ -63,6 +63,7 @@ scripts/
   correlation_graph.py      # correlación de campos y grafos O(V+E+F), aciclicidad, impacto dirigido y puente impact_graph+test_map
   browser_capture.py        # captura opt-in con driver real de navegador (Playwright/browser-use) y firma SHA-256
   worktree_guard.py         # detección de colisiones vivas entre worktrees y reclamos cooperativos con flock
+  branch_lifecycle.py       # ciclo de vida de N ramas/worktrees, promoción a main con ID/linaje, saneamiento y siguiente ciclo
   sandbox_check.py          # verificador de envoltorios de sandbox OS (docker/podman/bwrap/firejail/unshare)
   state_snapshot.py         # snapshot/diff/restore atómico de SQLite local con SHA-256 (rechaza BDs remotas)
   saga_runner.py            # orquestador SAGA con transacciones compensatorias, idempotencia y anti-retry-storm

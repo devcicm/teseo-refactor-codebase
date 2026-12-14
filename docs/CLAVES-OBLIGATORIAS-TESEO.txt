@@ -82,6 +82,11 @@ paso o lote queda BLOCKED o UNVERIFIED (nunca VERIFIED).
 - Estado del run (traza, inventario, RUN-STATE) en ruta duradera (nunca %TEMP%
   ni /mnt/c en WSL); snapshot/diff/restore de SQLite local en modo solo lectura
   (state_snapshot.py).
+- Ciclo de vida y saneamiento de ramas/worktrees (scripts/branch_lifecycle.py):
+  agrupar las N ramas/worktrees bajo cycleId + promotionId; al promover la rama
+  ganadora verificada a main, sellar el linaje completo de las N ramas en el
+  commit --no-ff y tag anotado, retirar las ramas/worktrees temporales del ciclo
+  y abrir el siguiente ciclo aislado (next-cycle) desde main.
 
 --------------------------------------------------------------------------------
 6. CLAVE: EVIDENCIA_Y_PERMISO (Trazabilidad verificable y cero suposiciones)

@@ -503,7 +503,11 @@ oráculo que lo sostuvo.
 - **DIAGNOSE:** bisect, cherry-pick -n, restore temporal y pruebas históricas:
   sólo en zona diagnóstica aislada con plan y sin tocar el baseline.
 - **PROTECTED:** switch/checkout del original, reset --hard, clean -fd,
-  rebase, force push, ref changes, eliminar worktrees: nunca automático.
+  rebase, force push, ref changes, eliminar worktrees/ramas: nunca automático.
+  Al cerrar un ciclo de N ramas/worktrees para promover a `main`, usar
+  `scripts/branch_lifecycle.py` (`plan-promote` en dry-run primero;
+  `execute-promote` y `next-cycle` solo con autorización explícita del dueño)
+  para sellar el `promotionId` y el linaje completo antes de retirar ramas.
 - **EXTERNAL:** push, publicación, escrituras en servicios/DB externos:
   requieren autorización separada y controles específicos.
 

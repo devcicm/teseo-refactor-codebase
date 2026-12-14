@@ -533,6 +533,16 @@
       ]
     },
     {
+      "id": "BRANCH_WORKTREE_PROMOTION_LIFECYCLE",
+      "status": "TESTED_SCOPE",
+      "claim": "Gestor de ciclo de vida de ramas y worktrees branch_lifecycle.py (teseo-branch-lifecycle-v1): numera olas de N ramas bajo cycleId y promotionId, planifica (dry-run) y ejecuta bajo autorizacion la promocion --no-ff a main con tag anotado que conserva el linaje completo de las N ramas, elimina worktrees y ramas temporales del ciclo cerrado y abre el siguiente ciclo aislado desde main",
+      "evidence": [
+        "scripts/branch_lifecycle.py",
+        "references/claves-obligatorias.md",
+        "tests/test_v25_branch_lifecycle.py"
+      ]
+    },
+    {
       "id": "SKILL_SELF_REFERENCE_BREAK",
       "status": "TESTED_SCOPE",
       "claim": "Etapa 3 del plan aplicada a la propia skill: en una copia desechable de las fuentes, renombrar row_digest sale como BREAKS_REFERENCE con sus consumidores (process_trace.py y teseo_state.py) sin dejar de cargar. Solo en POSIX con /usr/bin/git",
